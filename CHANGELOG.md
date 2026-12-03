@@ -1,5 +1,14 @@
 # sys-autopilot
 
+## 1.7.2
+
+### Patch Changes
+
+- **HTTP Connection Reset (`WinError 10054`) & Controllers Menu Crash Fix**:
+  - **Honest `Connection: close`**: Single-threaded `server.c` now advertises `Connection: close` on responses instead of `Keep-Alive: timeout=10` (which previously closed sockets after 50ms, causing `WinError 10054` / `ConnectionResetError` in pooled clients like Python `requests`/`httpx` and rapid screenshot loops).
+  - **Resilient Listener Recovery**: `accept()` errors (other than `EAGAIN`/`EWOULDBLOCK`/`EINTR`) now rebuild `listen_fd` with a 50ms yield so the listener cannot stay wedged on `bsd:s` errors.
+  - **Controllers Menu (`qlaunch`) Crash Fix**: Changed virtual Pro Controller `npadInterfaceType` from `HidNpadInterfaceType_Bluetooth` to `HidNpadInterfaceType_USB` (`input.c`) so opening the system Controllers tab while the virtual controller is Player 1 (and physical Joy-Cons are Player 2) no longer crashes Horizon OS / Atmosphère querying nonexistent Bluetooth pairing data.
+
 ## 1.7.1
 
 ### Patch Changes

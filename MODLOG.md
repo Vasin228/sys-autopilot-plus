@@ -382,3 +382,11 @@ Key root causes identified:
 - **Verification**:
   - Host tests (`./tests/run.sh`): 100% passed.
   - Clean Switch build (`make clean && make -j4 && make dist`): exit 0; ELF footprint dropped from `3,137,835` B to `2,335,235` B (-802,600 B static RAM).
+
+### 20. v1.7.2 Connection Reset (WinError 10054) & Controllers Menu Crash Fix
+- **Root Causes**:
+  1. `server.c` advertised `Connection: keep-alive` (`Keep-Alive: timeout=10`) while closing sockets after 50ms, causing `WinError 10054` (`ConnectionResetError`) in pooled HTTP clients (`requests`/`httpx`) during rapid `/screenshot` or `/process` calls. Also `accept()` only rebuilt `listen_fd` for 4 errnos instead of any non-transient socket error.
+  2. `input.c` registered the virtual HDLS Pro Controller with `HidNpadInterfaceType_Bluetooth`. When it occupied Player 1 and physical Joy-Cons were Player 2, opening the system Controllers (`qlaunch`) menu crashed Atmosphère because Horizon OS queried `btdrv` for nonexistent Bluetooth pairing/firmware info.
+- **Fixes**:
+  - Set `req.keep_alive = false` / `http_set_keep_alive(false)` in `server.c` (`Connection: close`) and rebuild `listen_fd` on any non-`EAGAIN`/`EWOULDBLOCK`/`EINTR` `accept()` error.
+  - Changed `device.npadInterfaceType` to `HidNpadInterfaceType_USB` in `input.c`.

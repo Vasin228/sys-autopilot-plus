@@ -130,11 +130,12 @@ static ConnDisp handle_one(int fd, const Config *cfg) {
     if (!http_read_request(fd, &req))
         return CONN_CLOSE;
 
-    // Keep-alive for HTTP/1.1 so the MCP SDK can reuse one socket across
-    // initialize -> notifications/initialized -> tools/list. The GET stream is
-    // declined with 405+close, so nothing tries to pipeline onto it.
-    req.keep_alive = req.http11 && !req.conn_close;
-    http_set_keep_alive(req.keep_alive);
+    // Single-threaded server closes each connection right after handling it
+    // (or after immediate pipelined bytes). Always advertise Connection: close
+    // so pooled HTTP clients (Python requests/httpx, MCP SDK) do not reuse a
+    // socket after close and hit WinError 10054 (ConnectionResetError).
+    req.keep_alive = false;
+    http_set_keep_alive(false);
 
     if (config_auth_enabled(cfg) && !path_is_public(&req)) {
         bool basic_cfg = cfg->username[0] != '\0' && cfg->password[0] != '\0';
@@ -440,9 +441,9 @@ void server_run(const Config *cfg, ServerIdleCb idle) {
                 svcSleepThread(2000000LL); // 2ms yield
                 continue;
             }
-            LOGF("server: accept failed (errno=%d)\n", errno);
-            svcSleepThread(50000000LL); // 50ms yield to prevent tight spin on EMFILE/ECONNABORTED
-            if (errno == EMFILE || errno == ENFILE || errno == EBADF || errno == EINVAL) {
+            LOGF("server: accept failed (errno=%d), rebuilding listener\n", errno);
+            svcSleepThread(50000000LL); // 50ms yield
+            if (errno != EINTR) {
                 close(listen_fd);
                 listen_fd = -1;
             }

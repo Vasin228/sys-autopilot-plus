@@ -103,7 +103,9 @@ Result input_attach(void) {
 
     HiddbgHdlsDeviceInfo device = {0};
     device.deviceType = HidDeviceType_FullKey3; // Pro Controller
-    device.npadInterfaceType = HidNpadInterfaceType_Bluetooth;
+    // Use USB interface type so Horizon OS Controllers menu (qlaunch) does not
+    // query btdrv for nonexistent Bluetooth pairing/firmware info and crash.
+    device.npadInterfaceType = HidNpadInterfaceType_USB;
     device.singleColorBody = RGBA8_MAXALPHA(60, 60, 60);
     device.singleColorButtons = RGBA8_MAXALPHA(230, 230, 230);
     device.colorLeftGrip = RGBA8_MAXALPHA(60, 60, 230);
