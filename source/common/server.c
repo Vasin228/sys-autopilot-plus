@@ -70,6 +70,57 @@ void server_stop_stream(void) {
     }
 }
 
+#define DISCOVERY_UDP_PORT 4151
+
+static int create_discovery_udp(void) {
+    int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (fd < 0)
+        return -1;
+
+    int opt = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &opt, sizeof(opt));
+    set_nonblocking(fd);
+
+    struct sockaddr_in addr = {0};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port = htons(DISCOVERY_UDP_PORT);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static void handle_discovery_udp(int fd, int http_port, const MdnsConfig *mdns_cfg, bool mdns_ready) {
+    char inbuf[128];
+    struct sockaddr_in from = {0};
+    socklen_t fromlen = sizeof(from);
+    ssize_t n = recvfrom(fd, inbuf, sizeof(inbuf) - 1, 0,
+                         (struct sockaddr *)&from, &fromlen);
+    if (n <= 0)
+        return;
+    inbuf[n] = '\0';
+    if (strstr(inbuf, "SYS_AUTOPILOT_DISCOVER") == NULL)
+        return;
+
+    uint32_t s_addr = 0;
+    char ipstr[32] = "";
+    if (netif_current_ipv4(&s_addr)) {
+        const uint8_t *o = (const uint8_t *)&s_addr;
+        snprintf(ipstr, sizeof(ipstr), "%u.%u.%u.%u", o[0], o[1], o[2], o[3]);
+    }
+    char reply[256];
+    int rlen = snprintf(reply, sizeof(reply),
+                        "{\"service\":\"sys-autopilot\",\"host\":\"%s\",\"ip\":\"%s\",\"port\":%d,\"version\":\"%s\"}",
+                        mdns_ready ? mdns_cfg->host : "",
+                        ipstr, http_port, routes_app_version());
+    if (rlen > 0 && (size_t)rlen < sizeof(reply)) {
+        sendto(fd, reply, (size_t)rlen, 0, (struct sockaddr *)&from, fromlen);
+    }
+}
+
 static int create_listener(int port) {
     int fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (fd < 0)
@@ -208,6 +259,7 @@ static bool retry_wait(ServerIdleCb idle) {
 void server_run(const Config *cfg, ServerIdleCb idle) {
     int listen_fd = -1;
     int mdns_fd = -1;
+    int disc_fd = -1;
     bool suspended = false;
 
     // Build the mDNS / DNS-SD advertising parameters once. If the local IP
@@ -224,8 +276,10 @@ void server_run(const Config *cfg, ServerIdleCb idle) {
     // changes (sends fail with EHOSTUNREACH until then) instead of giving up.
     int mdns_announce_left = 0;
 
-    // Throttle for the periodic nifm IP-change check (~2s based on system ticks).
+    // Throttle for the periodic nifm IP-change check (~2s based on system ticks)
+    // and periodic mDNS keepalive re-announce (~60s).
     u64 last_netcheck_tick = armGetSystemTick();
+    u64 last_mdns_tick = last_netcheck_tick;
 
     // Let the http I/O layer drive the idle callback and abort transfers on sleep.
     g_user_idle = idle;
@@ -257,6 +311,10 @@ void server_run(const Config *cfg, ServerIdleCb idle) {
                     mdns_close(mdns_fd);
                     mdns_fd = -1;
                 }
+                if (disc_fd >= 0) {
+                    close(disc_fd);
+                    disc_fd = -1;
+                }
                 // Release the HDLS work buffer: holding hid transfer memory
                 // across the transition crashes the sleep sequence.
                 input_suspend();
@@ -267,7 +325,11 @@ void server_run(const Config *cfg, ServerIdleCb idle) {
             power_ack();
             if (suspended) {
                 suspended = false;
-                // Allow network hardware and nifm to fully settle before opening sockets.
+                // Reset IP baseline so when Wi-Fi finishes DHCP (2-4s after wake),
+                // sockets are rebuilt even if the router assigns the same IP.
+                netif_reset_baseline();
+                mdns_ready = false;
+                // Allow network hardware and nifm to begin settling before opening sockets.
                 svcSleepThread(300000000LL); // 300ms
                 // Safe to touch the SD card again now that we are awake.
                 log_set_suspended(false);
@@ -297,6 +359,10 @@ void server_run(const Config *cfg, ServerIdleCb idle) {
                 if (mdns_fd >= 0) {
                     mdns_close(mdns_fd);
                     mdns_fd = -1;
+                }
+                if (disc_fd >= 0) {
+                    close(disc_fd);
+                    disc_fd = -1;
                 }
                 mdns_ready = false; // re-query the IP on the next iteration
             }
@@ -330,6 +396,17 @@ void server_run(const Config *cfg, ServerIdleCb idle) {
             }
         }
 
+        if (disc_fd < 0)
+            disc_fd = create_discovery_udp();
+
+        // Periodic mDNS keepalive announcement every 60s so routers and Windows
+        // do not evict the .local cache after long idle periods.
+        if (mdns_fd >= 0 && mdns_announce_left == 0 &&
+            armTicksToNs(now_tick - last_mdns_tick) >= 60000000000ULL) {
+            last_mdns_tick = now_tick;
+            mdns_announce_left = 1;
+        }
+
         // Send pending announcements, one per loop iteration, but only count
         // an announcement as sent when sendto() actually succeeds. Right after
         // a network change, routing isn't up yet and sends fail with
@@ -340,7 +417,7 @@ void server_run(const Config *cfg, ServerIdleCb idle) {
                 mdns_announce_left--;
         }
 
-        struct pollfd pfds[2];
+        struct pollfd pfds[3];
         pfds[0].fd = listen_fd;
         pfds[0].events = POLLIN;
         pfds[0].revents = 0;
@@ -349,6 +426,14 @@ void server_run(const Config *cfg, ServerIdleCb idle) {
         if (mdns_fd >= 0) {
             mdns_idx = (int)nfds;
             pfds[nfds].fd = mdns_fd;
+            pfds[nfds].events = POLLIN;
+            pfds[nfds].revents = 0;
+            nfds++;
+        }
+        int disc_idx = -1;
+        if (disc_fd >= 0) {
+            disc_idx = (int)nfds;
+            pfds[nfds].fd = disc_fd;
             pfds[nfds].events = POLLIN;
             pfds[nfds].revents = 0;
             nfds++;
@@ -403,6 +488,16 @@ void server_run(const Config *cfg, ServerIdleCb idle) {
         }
         if (pr == 0)
             continue;
+
+        // Service UDP discovery queries.
+        if (disc_idx >= 0) {
+            if (pfds[disc_idx].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+                close(disc_fd);
+                disc_fd = -1;
+            } else if (pfds[disc_idx].revents & POLLIN) {
+                handle_discovery_udp(disc_fd, cfg->port, &mdns_cfg, mdns_ready);
+            }
+        }
 
         // Service mDNS queries before HTTP accepts.
         if (mdns_idx >= 0) {
@@ -482,4 +577,6 @@ void server_run(const Config *cfg, ServerIdleCb idle) {
         close(listen_fd);
     if (mdns_fd >= 0)
         mdns_close(mdns_fd);
+    if (disc_fd >= 0)
+        close(disc_fd);
 }

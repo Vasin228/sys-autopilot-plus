@@ -11,20 +11,21 @@ description: Remote control, automated testing, telemetry, live memory inspectio
 
 ## 1. Discovery & Connection Setup
 
-### Network Discovery (mDNS / Bonjour)
-If the console IP or hostname is unknown, discover it on the local network:
-- **Default hostname**: `switch-<last 4 of serial>.local` (e.g., `switch-5322.local`) or custom `<hostname>.local` from `sdmc:/config/sys-autopilot/config.ini`.
-- **Service discovery**:
-  ```bash
-  # Using repository helper script:
-  ./scripts/discover.sh
-
-  # macOS / Windows (Bonjour):
-  dns-sd -B _sys-autopilot._tcp
-
-  # Linux (avahi):
-  avahi-browse -r _sys-autopilot._tcp
-  ```
+### Automatic Network Discovery (Never ask the user for the IP first)
+If the console IP is unknown or a previously used IP stops responding (e.g. DHCP change), discover it automatically on the LAN:
+1. **Cross-platform Python auto-discovery (Recommended — Windows / macOS / Linux, <0.5s)**:
+   Uses UDP broadcast (`4151`) with automatic `/24` LAN port `4150` + `/status` fallback:
+   ```bash
+   python scripts/discover.py --json
+   ```
+2. **mDNS / Bonjour**:
+   - **Default hostname**: `switch-<last 4 of serial>.local` (e.g., `switch-5322.local`) or custom `<hostname>.local` from `sdmc:/config/sys-autopilot/config.ini`.
+   - **Service discovery**:
+     ```bash
+     ./scripts/discover.sh                    # Bash (macOS / Linux)
+     dns-sd -B _sys-autopilot._tcp            # macOS / Windows (Bonjour)
+     avahi-browse -r _sys-autopilot._tcp      # Linux (avahi)
+     ```
 
 ### MCP Server Connection
 `sys-autopilot-plus` exposes a native stateless Streamable HTTP MCP endpoint at `POST /mcp` (JSON-RPC 2.0):

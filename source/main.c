@@ -48,8 +48,8 @@ static const SocketInitConfig kSocketConfig = {
     .udp_rx_buf_size     = 0xA500,
     .sb_efficiency       = 2,
     // Sessions in concurrent use: listener, accepted client, mDNS UDP socket,
-    // plus stream and 1 spare concurrent socket.
-    .num_bsd_sessions    = 5,
+    // discovery UDP socket, plus stream and 1 spare concurrent socket.
+    .num_bsd_sessions    = 6,
     // Sysmodules in pool_partition 2 need bsd:s (system socket service).
     // BsdServiceType_Auto tries bsd:s first, then falls back to bsd:u.
     .bsd_service_type    = BsdServiceType_Auto,

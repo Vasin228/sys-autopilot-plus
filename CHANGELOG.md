@@ -1,5 +1,15 @@
 # sys-autopilot
 
+## 1.7.3
+
+### Patch Changes
+
+- **Wake-from-Sleep Wi-Fi Reconnect Fix & Zero-Config Auto-Discovery**:
+  - **Sleep/Wake Network Recovery (`netif.c`, `server.c`)**: Reset IPv4 baseline on `PowerEvent_Wake` so when Wi-Fi finishes DHCP (2–4s after waking), sockets are reliably rebuilt even if the router re-assigns the exact same IP address.
+  - **Periodic mDNS Keepalive (`server.c`)**: Re-broadcast mDNS announcement every 60s so routers and Windows clients do not evict `.local` cache entries during idle periods.
+  - **UDP Discovery Responder (Port `4151`)**: Added lightweight UDP broadcast responder (`SYS_AUTOPILOT_DISCOVER`) returning console hostname, IP, HTTP port, and version in <10ms.
+  - **Cross-Platform `scripts/discover.py` & `SKILL.md` Update**: Added zero-dependency Python 3 discovery script (UDP `4151` + fast `/24` TCP `4150` + `/status` fallback) and updated `SKILL.md` so AI agents locate the Switch automatically on Windows/macOS/Linux without asking for an IP.
+
 ## 1.7.2
 
 ### Patch Changes

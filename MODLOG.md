@@ -390,3 +390,13 @@ Key root causes identified:
 - **Fixes**:
   - Set `req.keep_alive = false` / `http_set_keep_alive(false)` in `server.c` (`Connection: close`) and rebuild `listen_fd` on any non-`EAGAIN`/`EWOULDBLOCK`/`EINTR` `accept()` error.
   - Changed `device.npadInterfaceType` to `HidNpadInterfaceType_USB` in `input.c`.
+
+### 21. v1.7.3 Wake-from-Sleep Socket Rebuild, UDP Discovery Beacon & `discover.py`
+- **Problem**:
+  1. After waking from sleep, Wi-Fi takes 2–4s to finish DHCP; if the router assigned the same IP as before sleep, `netif_ipv4_changed()` could miss the transient drop and leave `listen_fd` bound to a stale interface.
+  2. mDNS `.local` resolution frequently fails on Windows (especially with VPNs), leaving AI agents unable to find the Switch without asking the user for the IP.
+- **Fixes**:
+  - Added `netif_reset_baseline()` (`netif.c`) called on `PowerEvent_Wake` (`server.c`) so sockets always rebuild once DHCP completes after wake.
+  - Added 60s periodic mDNS keepalive announcement (`server.c`).
+  - Added non-blocking UDP discovery responder on port `4151` (`SYS_AUTOPILOT_DISCOVER` -> JSON with host/ip/port/version) and bumped `num_bsd_sessions` to `6` (`main.c`).
+  - Added cross-platform `scripts/discover.py` (UDP broadcast `4151` + parallel `/24` TCP `4150` + `/status` fallback) and updated `SKILL.md`.

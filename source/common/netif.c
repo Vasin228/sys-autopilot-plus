@@ -70,11 +70,17 @@ bool netif_ipv4_changed(void) {
     return false;
 }
 
+void netif_reset_baseline(void) {
+    g_have_last_addr = true;
+    g_last_addr = 0;
+}
+
 #else // host / test build
 
 bool netif_init(void) { return false; }
 void netif_exit(void) {}
 bool netif_ipv4_changed(void) { return false; }
+void netif_reset_baseline(void) {}
 
 bool netif_current_ipv4(uint32_t *out_s_addr) {
     // 127.0.0.1 in network byte order, for deterministic host tests.

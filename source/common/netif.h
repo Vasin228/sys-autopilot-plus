@@ -34,6 +34,11 @@ void netif_exit(void);
 // connectivity changes are detected. Always false on host builds.
 bool netif_ipv4_changed(void);
 
+// Resets the cached IPv4 baseline (e.g. on wake from sleep) so the next
+// valid IP acquired after DHCP triggers a socket rebuild even if the IP matches
+// the pre-sleep address. No-op on host builds.
+void netif_reset_baseline(void);
+
 // Writes the current IPv4 into *out_s_addr in the same byte layout as
 // struct in_addr.s_addr (network byte order). Returns true when a usable
 // (non-zero, non-loopback) address is available. This performs a nifm IPC, so
