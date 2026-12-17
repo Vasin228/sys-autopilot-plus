@@ -373,6 +373,16 @@ tools = [
         }},
     },
     {
+        "name": "controller_attach",
+        "description": "Explicitly attach the virtual HDLS Pro Controller.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "controller_detach",
+        "description": "Detach the virtual HDLS Pro Controller and release the HDLS work buffer (call before opening the system Controllers applet to avoid 2162-0002).",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
         "name": "get_telemetry",
         "description": "Read hardware and runtime telemetry: CPU/GPU/EMC clocks (Hz), SoC/PCB/battery temperatures (C), fan speed (%), battery percent/voltage, SD card free/total bytes, and active foreground process.",
         "inputSchema": {"type": "object", "properties": {}},

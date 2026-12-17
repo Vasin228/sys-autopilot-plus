@@ -92,7 +92,9 @@ static void handle_screenshot(HttpRequest *req) {
     u64 size = 0;
     Result rc = screen_capture_jpeg(stack, &jpeg, &size);
     if (R_FAILED(rc)) {
-        http_send_json(req->fd, 500, "{\"error\":\"capture failed\",\"rc\":\"0x%x\"}", rc);
+        http_send_json(req->fd, 503,
+            "{\"error\":\"screenshot temporarily unavailable (no active layer or scene transition)\",\"rc\":\"0x%x\"}",
+            rc);
         return;
     }
     http_send_response(req->fd, 200, "image/jpeg", jpeg, (size_t)size);
@@ -733,7 +735,11 @@ static void handle_process_launch_nro(HttpRequest *req) {
     u64 pid = 0;
     char err[128] = {0};
     if (!process_launch_nro(path, args, host_tid, &pid, err, sizeof(err))) {
-        http_send_error(req->fd, 500, err[0] ? err : "failed to launch NRO");
+        int code = strstr(err, "not found") ? 404
+                 : strstr(err, "invalid NRO path") ? 400
+                 : strstr(err, "no host_title_id") ? 409
+                 : 500;
+        http_send_error(req->fd, code, err[0] ? err : "failed to launch NRO");
         return;
     }
     char esc_path[512];

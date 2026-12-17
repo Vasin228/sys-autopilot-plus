@@ -87,9 +87,11 @@ static const char *status_reason(int code) {
         case 401: return "Unauthorized";
         case 404: return "Not Found";
         case 405: return "Method Not Allowed";
+        case 409: return "Conflict";
         case 411: return "Length Required";
         case 413: return "Payload Too Large";
         case 500: return "Internal Server Error";
+        case 503: return "Service Unavailable";
         case 507: return "Insufficient Storage";
         default:  return "Unknown";
     }

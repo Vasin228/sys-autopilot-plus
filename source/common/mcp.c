@@ -1588,6 +1588,10 @@ static void handle_tools_call(HttpRequest *req, const char *id, const JsonDoc *d
         send_input_result_opt_screenshot(req, id, input_clear(), "ok", doc, args);
     else if (strcmp(name, "controller_handshake") == 0)
         send_input_result_opt_screenshot(req, id, input_handshake(), "ok", doc, args);
+    else if (strcmp(name, "controller_attach") == 0)
+        send_input_result_opt_screenshot(req, id, input_attach(), "ok", doc, args);
+    else if (strcmp(name, "controller_detach") == 0)
+        send_input_result_opt_screenshot(req, id, input_detach(), "ok", doc, args);
     else if (strcmp(name, "status") == 0)           tool_status(req, id);
     else if (strcmp(name, "list_directory") == 0)   tool_list_directory(req, id, doc, args);
     else if (strcmp(name, "read_file") == 0)        tool_read_file(req, id, doc, args);

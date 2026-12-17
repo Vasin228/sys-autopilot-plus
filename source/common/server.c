@@ -206,12 +206,16 @@ static ConnDisp handle_one(int fd, const Config *cfg) {
             // Bearer is always offered: OAuth-capable clients use the
             // resource_metadata hint to run the browser flow.
             http_send_unauthorized(&req, basic_cfg, true);
-            return (req.keep_alive && drain_body(&req)) ? CONN_KEEP : CONN_CLOSE;
+            drain_body(&req);
+            return CONN_CLOSE;
         }
     }
 
     routes_handle(&req);
-    return (req.keep_alive && drain_body(&req)) ? CONN_KEEP : CONN_CLOSE;
+    // Always drain unread request body before shutdown/close so Horizon bsd:s
+    // sends a clean TCP FIN instead of TCP RST (WinError 10054).
+    drain_body(&req);
+    return CONN_CLOSE;
 }
 
 // Serves an accepted connection (one or more keep-alive requests).

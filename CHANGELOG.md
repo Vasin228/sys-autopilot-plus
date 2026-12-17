@@ -1,5 +1,15 @@
 # sys-autopilot
 
+## 1.7.4
+
+### Patch Changes
+
+- **TCP Connection Reset, `launch_nro` 4IFIR, Screenshot 503 & Controller Applet Fixes**:
+  - **Fixed `WinError 10054` / `ConnectionResetError` (`server.c`)**: Always drain unread request body bytes via `drain_body()` before `shutdown(SHUT_WR)` / `close()`, preventing Horizon OS `bsd:s` from sending `TCP RST` on rapid `POST /input/tap` or `POST /input/hold` after `POST /process/terminate`.
+  - **Fixed `POST /process/launch_nro` on 4IFIR / `override_any_app` (`process.c`, `routes.c`)**: When `host_title_id` and `override_config.ini` `title_id` are absent, automatically selects the first installed base Application via `titles_foreach()` and holds `BTN_R` across `pmshellLaunchProgram()` so Title Override triggers instead of failing `pm:shell` on Album applet (`010000000000100D`). Returns clear `400`/`404`/`409` JSON errors instead of bare `500`.
+  - **Friendly `GET /screenshot` 503 (`routes.c`, `http.c`)**: Returns `503 Service Unavailable` with a descriptive JSON error during scene transitions or console-only homebrew instead of `500`.
+  - **Controller Applet Compatibility & MCP Tools (`input.c`, `mcp.c`)**: `input_detach()` now calls `input_suspend()` to fully release the HDLS work buffer (avoiding `controller` applet `0100000000001003` crash `2162-0002`), and exposed `controller_attach` / `controller_detach` as MCP tools.
+
 ## 1.7.3
 
 ### Patch Changes

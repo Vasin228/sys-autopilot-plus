@@ -132,11 +132,10 @@ Result input_attach(void) {
 }
 
 Result input_detach(void) {
-    if (!g_attached)
-        return 0;
-    Result rc = hiddbgDetachHdlsVirtualDevice(g_handle);
-    g_attached = false;
-    return rc;
+    // Release both the virtual device and the HDLS work buffer so the system
+    // controller applet (0100000000001003) does not hit 2162-0002.
+    input_suspend();
+    return 0;
 }
 
 bool input_is_attached(void) {

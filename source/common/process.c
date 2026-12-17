@@ -3,6 +3,7 @@
 #include "log.h"
 #include "input.h"
 #include "buttons.h"
+#include "titles.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -163,6 +164,15 @@ bool process_launch_title(u64 title_id, u64 *out_pid, char *err, size_t err_sz) 
     return true;
 }
 
+static bool pick_first_title(const TitleInfo *t, void *ctx) {
+    u64 *out = (u64 *)ctx;
+    if (t && t->title_id != 0) {
+        *out = t->title_id;
+        return false; // stop after first
+    }
+    return true;
+}
+
 bool process_launch_nro(const char *path, const char *args, u64 host_title_id, u64 *out_pid, char *err, size_t err_sz) {
     char fspath[768];
     const char *r_err = NULL;
@@ -201,13 +211,35 @@ bool process_launch_nro(const char *path, const char *args, u64 host_title_id, u
     }
 
     u64 tid = host_title_id;
+    bool use_override_key = false;
     if (!tid) {
         tid = detect_override_title_id();
     }
     if (!tid) {
-        tid = 0x010000000000100DULL;
+        // On 4IFIR / Atmosphere with override_any_app=true, pm:shell cannot launch
+        // Album applet (010000000000100D). Pick the first installed application and
+        // hold R briefly so Title Override enters hbmenu -> hbmenu_nextload.cfg.
+        titles_foreach(0, 1, pick_first_title, &tid, NULL, NULL, 0);
+        if (tid != 0)
+            use_override_key = true;
     }
-    return process_launch_title(tid, out_pid, err, err_sz);
+    if (!tid) {
+        if (err && err_sz > 0) {
+            snprintf(err, err_sz,
+                     "no host_title_id provided and no installed application found for Title Override");
+        }
+        return false;
+    }
+
+    if (use_override_key)
+        input_hold(BTN_R);
+    bool ok = process_launch_title(tid, out_pid, err, err_sz);
+    if (use_override_key) {
+        if (ok)
+            svcSleepThread(1200000000ULL);
+        input_release(BTN_R);
+    }
+    return ok;
 }
 
 #else

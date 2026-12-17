@@ -400,3 +400,10 @@ Key root causes identified:
   - Added 60s periodic mDNS keepalive announcement (`server.c`).
   - Added non-blocking UDP discovery responder on port `4151` (`SYS_AUTOPILOT_DISCOVER` -> JSON with host/ip/port/version) and bumped `num_bsd_sessions` to `6` (`main.c`).
   - Added cross-platform `scripts/discover.py` (UDP broadcast `4151` + parallel `/24` TCP `4150` + `/status` fallback) and updated `SKILL.md`.
+
+### 22. v1.7.4 TCP Reset, 4IFIR `launch_nro`, Screenshot 503 & Controller Detach Fixes
+- **Fixes**:
+  - `server.c`: Unconditionally call `drain_body(&req)` before returning `CONN_CLOSE` so `bsd:s` sends clean `TCP FIN` instead of `TCP RST` (`WinError 10054`) on rapid `POST` bursts.
+  - `process.c` & `routes.c`: `process_launch_nro()` auto-selects first installed application via `titles_foreach()` and holds `BTN_R` across launch when `override_config.ini` lacks `title_id` (4IFIR / `override_any_app=true`), returning `400`/`404`/`409` instead of `500`.
+  - `routes.c` & `http.c`: `GET /screenshot` returns `503 Service Unavailable` with clear JSON on `caps:sc` transition/no-layer errors.
+  - `input.c` & `mcp.c`: `input_detach()` calls `input_suspend()` to release the HDLS work buffer cleanly; exposed `controller_attach` and `controller_detach` in MCP.
