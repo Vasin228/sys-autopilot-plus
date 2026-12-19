@@ -135,9 +135,11 @@ static void handle_stream(HttpRequest *req) {
         int plen = snprintf(part_hdr, sizeof(part_hdr),
             "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %llu\r\n\r\n",
             (unsigned long long)size);
-        http_write_all(req->fd, part_hdr, plen);
-        http_write_all(req->fd, jpeg, (size_t)size);
-        http_write_all(req->fd, "\r\n", 2);
+        if (plen <= 0 || (size_t)plen >= sizeof(part_hdr) ||
+            !http_write_all(req->fd, part_hdr, (size_t)plen) ||
+            !http_write_all(req->fd, jpeg, (size_t)size) ||
+            !http_write_all(req->fd, "\r\n", 2))
+            return;
     }
 
     server_start_stream(req->fd, fps, stack);
@@ -152,7 +154,7 @@ static void handle_telemetry(HttpRequest *req) {
     }
     char json_buf[1024];
     int len = telemetry_format_json(&stats, json_buf, sizeof(json_buf));
-    if (len < 0) {
+    if (len < 0 || (size_t)len >= sizeof(json_buf)) {
         http_send_error(req->fd, 500, "failed to format telemetry");
         return;
     }
@@ -631,8 +633,11 @@ static void handle_install(HttpRequest *req) {
     InstallResult res;
     install_stream(install_body_read, req, req->content_length, storage, &res);
 
-    char esc[256];
-    json_escape(res.message, strlen(res.message), esc, sizeof(esc));
+    char esc[512];
+    esc[0] = '\0';
+    if (json_escape(res.message, strlen(res.message), esc, sizeof(esc)) == (size_t)-1) {
+        snprintf(esc, sizeof(esc), "%s", res.ok ? "installed" : "install failed");
+    }
     if (res.ok) {
         http_send_json(req->fd, 200,
                        "{\"ok\":true,\"titleId\":\"%016llx\",\"version\":%u,\"message\":\"%s\"}",
@@ -860,7 +865,7 @@ static void handle_memory_query(HttpRequest *req) {
         if (t >= 0) {
             if (!json_get_string(&doc, t, addr_str, sizeof(addr_str))) {
                 long long v = 0;
-                if (json_get_int(&doc, t, &v)) snprintf(addr_str, sizeof(addr_str), "%llu", (unsigned long long)v);
+                if (json_get_int(&doc, t, &v) && v >= 0) snprintf(addr_str, sizeof(addr_str), "%llu", (unsigned long long)v);
             }
         }
         t = json_obj_get(&doc, root, "base");
@@ -909,7 +914,7 @@ static void handle_memory_peek(HttpRequest *req) {
     }
     if (!json_get_string(&doc, t, addr_str, sizeof(addr_str))) {
         long long v = 0;
-        if (json_get_int(&doc, t, &v)) {
+        if (json_get_int(&doc, t, &v) && v >= 0) {
             snprintf(addr_str, sizeof(addr_str), "%llu", (unsigned long long)v);
         }
     }
@@ -967,7 +972,7 @@ static void handle_memory_poke(HttpRequest *req) {
     int root = read_json_body(req, &doc);
     if (root < 0) return;
 
-    char addr_str[32] = {0}, base_str[32] = {0}, data_str[1024] = {0};
+    char addr_str[32] = {0}, base_str[32] = {0}, data_str[1032] = {0};
     int t = json_obj_get(&doc, root, "address");
     if (t < 0) t = json_obj_get(&doc, root, "offset");
     if (t < 0) {
@@ -976,7 +981,7 @@ static void handle_memory_poke(HttpRequest *req) {
     }
     if (!json_get_string(&doc, t, addr_str, sizeof(addr_str))) {
         long long v = 0;
-        if (json_get_int(&doc, t, &v)) snprintf(addr_str, sizeof(addr_str), "%llu", (unsigned long long)v);
+        if (json_get_int(&doc, t, &v) && v >= 0) snprintf(addr_str, sizeof(addr_str), "%llu", (unsigned long long)v);
     }
     uint64_t addr = 0;
     if (!parse_u64_strict(addr_str, &addr)) {
@@ -1254,8 +1259,14 @@ static void handle_diagnostics_crash(HttpRequest *req) {
         return;
     }
     json_escape(log_buf, llen, escaped, esc_len + 1);
-    char prefix[256];
-    int plen = snprintf(prefix, sizeof(prefix), "{\"found\":true,\"filename\":\"%s\",\"content\":\"", filename);
+    char esc_filename[256];
+    if (json_escape(filename, strlen(filename), esc_filename, sizeof(esc_filename)) == (size_t)-1) {
+        free(escaped);
+        http_send_error(req->fd, 500, "filename too long");
+        return;
+    }
+    char prefix[320];
+    int plen = snprintf(prefix, sizeof(prefix), "{\"found\":true,\"filename\":\"%s\",\"content\":\"", esc_filename);
     const char *suffix = "\"}";
     if (plen > 0 && (size_t)plen < sizeof(prefix)) {
         http_send_header(req->fd, 200, "application/json", (size_t)plen + esc_len + 2);
@@ -1369,7 +1380,7 @@ void routes_handle(HttpRequest *req) {
     // OAuth discovery documents (clients probe both the bare path and the
     // RFC 9728 path-suffix variant, e.g. .../oauth-protected-resource/mcp).
     if (strcmp(req->method, "GET") == 0) {
-        if (strncmp(req->path, "/.well-known/oauth-protected-resource", 38) == 0) {
+        if (strncmp(req->path, "/.well-known/oauth-protected-resource", 37) == 0) {
             oauth_handle_protected_resource(req);
             return;
         }

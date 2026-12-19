@@ -135,6 +135,7 @@ static bool g_tokens_loaded;
 static void tokens_load(void) {
     g_token_count = 0;
     g_tokens_loaded = true;
+    g_tokens_mtime = 0;
 
     struct stat st;
     if (stat(OAUTH_TOKENS_PATH, &st) == 0)
@@ -173,18 +174,19 @@ static bool tokens_append(const char *token, const char *note) {
         return false;
     char stamp[64] = "";
 #ifdef __SWITCH__
-    smInitialize();
-    if (R_SUCCEEDED(timeInitialize())) {
-        u64 posix = 0;
-        if (R_SUCCEEDED(timeGetCurrentTime(TimeType_UserSystemClock, &posix)) && posix > 1600000000ULL) {
-            time_t t = (time_t)posix;
-            struct tm tmv;
-            gmtime_r(&t, &tmv);
-            strftime(stamp, sizeof(stamp), " issued %Y-%m-%dT%H:%M:%SZ", &tmv);
+    if (R_SUCCEEDED(smInitialize())) {
+        if (R_SUCCEEDED(timeInitialize())) {
+            u64 posix = 0;
+            if (R_SUCCEEDED(timeGetCurrentTime(TimeType_UserSystemClock, &posix)) && posix > 1600000000ULL) {
+                time_t t = (time_t)posix;
+                struct tm tmv;
+                gmtime_r(&t, &tmv);
+                strftime(stamp, sizeof(stamp), " issued %Y-%m-%dT%H:%M:%SZ", &tmv);
+            }
+            timeExit();
         }
-        timeExit();
+        smExit();
     }
-    smExit();
 #else
     time_t t = time(NULL);
     if (t > 1600000000) {
@@ -193,8 +195,10 @@ static bool tokens_append(const char *token, const char *note) {
         strftime(stamp, sizeof(stamp), " issued %Y-%m-%dT%H:%M:%SZ", &tmv);
     }
 #endif
-    fprintf(f, "%s #%s %s\n", token, stamp, note ? note : "");
-    fclose(f);
+    bool write_ok = fprintf(f, "%s #%s %s\n", token, stamp, note ? note : "") >= 0 &&
+                    fflush(f) == 0 && !ferror(f);
+    if (fclose(f) != 0 || !write_ok)
+        return false;
 
     struct stat st;
     if (stat(OAUTH_TOKENS_PATH, &st) == 0)
@@ -252,10 +256,18 @@ bool oauth_revoke_token(const char *token) {
         fputs(line, out);
     }
     fclose(in);
-    fclose(out);
-    remove(OAUTH_TOKENS_PATH);
-    if (rename(tmp_path, OAUTH_TOKENS_PATH) != 0)
+    bool write_ok = fflush(out) == 0 && !ferror(out);
+    if (fclose(out) != 0 || !write_ok) {
+        remove(tmp_path);
         return false;
+    }
+    if (rename(tmp_path, OAUTH_TOKENS_PATH) != 0) {
+        remove(OAUTH_TOKENS_PATH);
+        if (rename(tmp_path, OAUTH_TOKENS_PATH) != 0) {
+            remove(tmp_path);
+            return false;
+        }
+    }
 
     tokens_load();
     return true;

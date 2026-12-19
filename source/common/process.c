@@ -14,15 +14,19 @@
 #ifdef __SWITCH__
 
 static inline Result init_pmdmnt(void) {
-    smInitialize();
-    Result rc = pmdmntInitialize();
+    Result rc = smInitialize();
+    if (R_FAILED(rc))
+        return rc;
+    rc = pmdmntInitialize();
     smExit();
     return rc;
 }
 
 static inline Result init_pmshell(void) {
-    smInitialize();
-    Result rc = pmshellInitialize();
+    Result rc = smInitialize();
+    if (R_FAILED(rc))
+        return rc;
+    rc = pmshellInitialize();
     smExit();
     return rc;
 }
@@ -86,17 +90,17 @@ static bool process_terminate_internal(bool dismiss_dialog, char *err, size_t er
 
     // Wait up to 2 seconds (40 iterations * 50ms) for memory pool to be reaped
     bool reaped = false;
-    for (int i = 0; i < 40; i++) {
-        svcSleepThread(50000000ULL); // 50ms
-        if (R_SUCCEEDED(init_pmdmnt())) {
+    if (R_SUCCEEDED(init_pmdmnt())) {
+        for (int i = 0; i < 40; i++) {
+            svcSleepThread(50000000ULL); // 50ms
             u64 check_pid = 0;
             Result check_rc = pmdmntGetApplicationProcessId(&check_pid);
-            pmdmntExit();
             if (check_rc == 0x20f) {
                 reaped = true;
                 break;
             }
         }
+        pmdmntExit();
     }
 
     if (reaped && dismiss_dialog) {

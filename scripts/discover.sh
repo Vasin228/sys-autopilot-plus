@@ -15,12 +15,6 @@ set -eu
 SERVICE="_sys-autopilot._tcp"
 TIMEOUT="${1:-5}"
 
-print_url() {
-    # $1 host, $2 port
-    printf 'sys-autopilot: http://%s:%s/  (MCP: http://%s:%s/mcp)\n' \
-        "$1" "$2" "$1" "$2"
-}
-
 if command -v avahi-browse >/dev/null 2>&1; then
     echo "Browsing for ${SERVICE} via avahi (${TIMEOUT}s)..."
     # -r resolve, -p parseable, -t terminate after cache exhausted.
@@ -35,14 +29,23 @@ fi
 
 if command -v dns-sd >/dev/null 2>&1; then
     echo "Browsing for ${SERVICE} via dns-sd (${TIMEOUT}s)..."
-    # dns-sd runs until killed; capture a browse window, then resolve each
-    # instance name found.
+    # dns-sd runs until killed; capture a browse window and clean up on exit.
     BROWSE_OUT="$(mktemp)"
-    trap 'rm -f "$BROWSE_OUT"' EXIT
-    ( dns-sd -B "$SERVICE" >"$BROWSE_OUT" 2>/dev/null & echo $! >"$BROWSE_OUT.pid"; ) || true
+    PID_FILE="${BROWSE_OUT}.pid"
+    cleanup() {
+        if [ -f "$PID_FILE" ]; then
+            kill "$(cat "$PID_FILE" 2>/dev/null)" 2>/dev/null || true
+            rm -f "$PID_FILE"
+        fi
+        rm -f "$BROWSE_OUT"
+    }
+    trap cleanup EXIT INT TERM
+    ( dns-sd -B "$SERVICE" >"$BROWSE_OUT" 2>/dev/null & echo $! >"$PID_FILE"; ) || true
     sleep "$TIMEOUT"
-    kill "$(cat "$BROWSE_OUT.pid" 2>/dev/null)" 2>/dev/null || true
-    rm -f "$BROWSE_OUT.pid"
+    if [ -f "$PID_FILE" ]; then
+        kill "$(cat "$PID_FILE" 2>/dev/null)" 2>/dev/null || true
+        rm -f "$PID_FILE"
+    fi
 
     # Instance names are the trailing field after the service type column.
     INSTANCES="$(awk -v svc="$SERVICE" '$0 ~ svc { $1=$2=$3=$4=$5=$6=""; sub(/^ +/,""); print }' "$BROWSE_OUT" | sort -u)"

@@ -33,6 +33,8 @@ typedef struct {
 // (control data is ~0x24000 bytes: NACP + icon).
 static void resolve_name(u64 app_id, char *name, size_t namesz) {
     static NsApplicationControlData ctrl; // ~0x24000, in BSS
+    if (!name || namesz == 0)
+        return;
     name[0] = '\0';
     u64 actual = 0;
     Result rc = nsGetApplicationControlData(NsApplicationControlSource_Storage,
@@ -42,10 +44,13 @@ static void resolve_name(u64 app_id, char *name, size_t namesz) {
     NacpLanguageEntry *le = NULL;
     // The NACP name field is fixed-size (0x200) and not guaranteed NUL-
     // terminated within our smaller buffer, so bound the copy explicitly.
+    size_t max_copy = namesz - 1;
+    if (max_copy > sizeof(le->name))
+        max_copy = sizeof(le->name);
     if (R_SUCCEEDED(nsGetApplicationDesiredLanguage(&ctrl.nacp, &le)) && le)
-        snprintf(name, namesz, "%.*s", (int)namesz - 1, le->name);
+        snprintf(name, namesz, "%.*s", (int)max_copy, le->name);
     else if (R_SUCCEEDED(nacpGetLanguageEntry(&ctrl.nacp, &le)) && le)
-        snprintf(name, namesz, "%.*s", (int)namesz - 1, le->name);
+        snprintf(name, namesz, "%.*s", (int)max_copy, le->name);
     // The byte-bounded copy can split a multi-byte character (e.g. long
     // Japanese names); drop the partial tail so the name stays valid UTF-8.
     utf8_trim_partial(name);
@@ -111,14 +116,30 @@ static bool collect_storage(NcmStorageId sid, TitleKey **keys, int *n, int *cap)
 
 bool titles_foreach(int offset, int limit, TitlesVisitFn fn, void *ctx,
                     int *out_total, char *err, size_t errsz) {
-    if (errsz)
+    if (err && errsz)
         err[0] = '\0';
+
+    if (R_FAILED(smInitialize())) {
+        if (err && errsz) snprintf(err, errsz, "smInitialize failed");
+        return false;
+    }
+    bool ncm_ok = R_SUCCEEDED(ncmInitialize());
+    bool ns_ok = R_SUCCEEDED(nsInitialize());
+    smExit();
+    if (!ncm_ok) {
+        if (ns_ok) nsExit();
+        if (err && errsz) snprintf(err, errsz, "ncmInitialize failed");
+        return false;
+    }
+
     TitleKey *keys = NULL;
     int n = 0, cap = 0;
     for (size_t s = 0; s < sizeof(kStorages) / sizeof(kStorages[0]); s++) {
         if (!collect_storage(kStorages[s], &keys, &n, &cap)) {
             free(keys);
-            snprintf(err, errsz, "out of memory listing titles");
+            if (ns_ok) nsExit();
+            ncmExit();
+            if (err && errsz) snprintf(err, errsz, "out of memory listing titles");
             return false;
         }
     }
@@ -136,13 +157,16 @@ bool titles_foreach(int offset, int limit, TitlesVisitFn fn, void *ctx,
         t.title_id = keys[i].app_id;
         t.version = keys[i].version;
         t.storage_id = keys[i].storage_id;
-        resolve_name(t.title_id, t.name, sizeof(t.name));
+        if (ns_ok)
+            resolve_name(t.title_id, t.name, sizeof(t.name));
         if (!fn(&t, ctx)) {
             ok = false;
             break;
         }
     }
     free(keys);
+    if (ns_ok) nsExit();
+    ncmExit();
     return ok;
 }
 

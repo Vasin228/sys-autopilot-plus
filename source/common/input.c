@@ -199,9 +199,8 @@ Result input_hold(u64 mask) {
 }
 
 Result input_release(u64 mask) {
-    Result rc = input_attach();
-    if (R_FAILED(rc))
-        return rc;
+    if (!g_hiddbg_ready || !g_attached)
+        return 0;
     g_state.buttons &= ~mask;
     return apply_state();
 }

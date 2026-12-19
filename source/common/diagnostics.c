@@ -63,7 +63,7 @@ bool diagnostics_get_last_crash(u64 filter_title_id, bool clear,
         }
 
         // Prefer newest mtime, falling back to lexicographical timestamp tiebreak.
-        char probe_path[1024];
+        char probe_path[1025];
         snprintf(probe_path, sizeof(probe_path), "%s/%s", dir_path, ent->d_name);
         struct stat st;
         time_t mt = (stat(probe_path, &st) == 0) ? st.st_mtime : 0;
@@ -87,7 +87,7 @@ bool diagnostics_get_last_crash(u64 filter_title_id, bool clear,
         out_filename[out_filename_sz - 1] = '\0';
     }
 
-    char full_path[1024];
+    char full_path[1025];
     snprintf(full_path, sizeof(full_path), "%s/%s", dir_path, latest_name);
 
     FILE *f = fopen(full_path, "rb");
@@ -96,9 +96,12 @@ bool diagnostics_get_last_crash(u64 filter_title_id, bool clear,
         return false;
     }
 
-    size_t to_read = 12288;
-    if (out_log_sz > 0 && out_log_sz - 1 < to_read)
-        to_read = out_log_sz - 1;
+    size_t to_read = 0;
+    if (out_log && out_log_sz > 1) {
+        to_read = 12288;
+        if (out_log_sz - 1 < to_read)
+            to_read = out_log_sz - 1;
+    }
 
     size_t got = 0;
     if (out_log && to_read > 0) {

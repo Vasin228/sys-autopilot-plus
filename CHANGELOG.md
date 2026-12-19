@@ -1,5 +1,16 @@
 # sys-autopilot
 
+## 1.7.5
+
+### Patch Changes
+
+- **Load-Spike Disconnect Fixes, Full Code Audit & Docs/Skill Sync**:
+  - **Prevent false socket teardowns under heavy game/SD load (`netif.c`, `server.c`)**: Added `NETIF_ZERO_DEBOUNCE_COUNT = 3` debounce so a single transient `nifmGetCurrentIpAddress()` failure no longer wipes all sockets. `listen_fd` and active MJPEG streams are only rebuilt when a new valid IP is acquired; transient `poll()`/`accept()` errors (`EINTR`, `EAGAIN`, `EWOULDBLOCK`, `ECONNABORTED`, `EPROTO`, `ENOBUFS`, `ENOMEM`, `EMFILE`, `ENFILE`) no longer tear down `listen_fd`. Added 2s retry backoff for failed `mdns_announce()`, `TCP_NODELAY`, `disc_fd` cleanup on hard `poll()` failure, `req.fd >= 0` guard before `drain_body()`, JSON-escaped discovery hostname, and removed dead keep-alive loop in `handle_connection()`.
+  - **Fixed `titles_foreach()` missing `ncm`/`ns` initialization (`titles.c`)**: Properly initializes and exits `ncm` and `ns` inside `titles_foreach()`, fixing `/titles`, `list_installed_titles`, and 4IFIR `launch_nro` auto-selection outside `install_stream()`. Added `namesz == 0` and `sizeof(le->name)` bounds guards in `resolve_name()`.
+  - **Fixed dev `.nro` `APP_VERSION` (`app/Makefile`, `Makefile`, `app/source/main.c`)**: Exported `APP_VERSION` from `$(TOPDIR)/../package.json` (previously embedded `0.0.0-dev`), added `make -C app clean` to root `clean`, displayed version in banner, and added missing exit calls.
+  - **Hardened IPC, JSON escaping, uploads & bounds checks (`telemetry.c`, `process.c`, `memory.c`, `install.c`, `oauth.c`, `mcp.c`, `routes.c`, `http.c`, `files.c`, `diagnostics.c`, `input.c`, `config.c`)**: Single `smInitialize()`/`smExit()` around telemetry service reads before SD `statvfs`; single `pmdmnt` session during `process_terminate()` wait loop; checked `smInitialize()` before `smExit()` across modules; fixed `install_init()` partial-init leak, XCI meta-NCA `verify` flag, and overlapping entry check; fixed `mcp.c` `head[96]` truncation (now `128`), `send_rpc_error()` escaping/clamping, `controller_handshake` `delayMs`/`screenshotDelayMs`, `tool_upload_file()` / `oauth_revoke_token()` `fflush`/`ferror`/`fclose` + rename-before-remove; fixed `routes.c` OAuth discovery `strncmp` `38->37`, `handle_install()`/`handle_diagnostics_crash()` escaping, `handle_stream()` initial write failure check, negative JSON `address` wrap, and `data_str` headroom sizing; fixed `http.c` `POLLNVAL` 10s spin, `202`/`403` status reasons, `%00` URL decode, `\` in `host_safe`, and `http_send_error()` escaping; fixed `diagnostics.c` `out_log_sz == 0` bounds; stopped `input_release()` from attaching a detached controller; sanitized explicit `hostname` in `config.c`; fixed `oauth.c` `g_tokens_mtime` reset when `tokens.txt` is missing.
+  - **Tooling & docs parity**: Fixed `scripts/discover.sh` cleanup trap, updated `scripts/gen_tools.py` + regenerated `mcp_tools.h` (`200ms` default tap, 4IFIR `launch_nro`, `screenshotDelayMs`, `rtldSize`), and updated `README.md` and `SKILL.md` (all copies) to match v1.7.5 behavior and all 51 MCP tools.
+
 ## 1.7.4
 
 ### Patch Changes

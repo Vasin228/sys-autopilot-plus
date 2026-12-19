@@ -20,15 +20,19 @@ MemoryBase memory_parse_base(const char *str) {
 #include <switch.h>
 
 static inline Result init_pmdmnt(void) {
-    smInitialize();
-    Result rc = pmdmntInitialize();
+    Result rc = smInitialize();
+    if (R_FAILED(rc))
+        return rc;
+    rc = pmdmntInitialize();
     smExit();
     return rc;
 }
 
 static inline Result init_ldrdmnt(void) {
-    smInitialize();
-    Result rc = ldrDmntInitialize();
+    Result rc = smInitialize();
+    if (R_FAILED(rc))
+        return rc;
+    rc = ldrDmntInitialize();
     smExit();
     return rc;
 }

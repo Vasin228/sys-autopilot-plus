@@ -13,9 +13,7 @@
 #define FAN_DEVICE_CODE 0x3d000001u
 
 static void read_clocks(TelemetryStats *stats) {
-    smInitialize();
     Result rc = clkrstInitialize();
-    smExit();
     if (R_SUCCEEDED(rc)) {
         ClkrstSession session;
         if (R_SUCCEEDED(clkrstOpenSession(&session, PcvModuleId_CpuBus, 3))) {
@@ -33,9 +31,7 @@ static void read_clocks(TelemetryStats *stats) {
         clkrstExit();
     } else {
         // Fallback to pcv on older kernels
-        smInitialize();
         rc = pcvInitialize();
-        smExit();
         if (R_SUCCEEDED(rc)) {
             pcvGetClockRate(PcvModule_CpuBus, &stats->cpu_hz);
             pcvGetClockRate(PcvModule_GPU, &stats->gpu_hz);
@@ -46,13 +42,7 @@ static void read_clocks(TelemetryStats *stats) {
 }
 
 static void read_temperatures(TelemetryStats *stats) {
-    stats->soc_temp_c = -128;
-    stats->pcb_temp_c = -128;
-
-    if (R_FAILED(smInitialize()))
-        return;
     Result rc = tsInitialize();
-    smExit();
     if (R_FAILED(rc)) {
         LOGF("telemetry: tsInitialize failed rc=0x%x\n", rc);
         return;
@@ -82,12 +72,7 @@ static void read_temperatures(TelemetryStats *stats) {
 }
 
 static void read_fan_info(TelemetryStats *stats) {
-    stats->fan_percent = -1;
-
-    if (R_FAILED(smInitialize()))
-        return;
     Result rc = fanInitialize();
-    smExit();
     if (R_FAILED(rc))
         return;
 
@@ -105,15 +90,7 @@ static void read_fan_info(TelemetryStats *stats) {
 }
 
 static void read_battery_info(TelemetryStats *stats) {
-    stats->battery_percent = 0;
-    stats->battery_charging = false;
-    stats->battery_temp_c = -128;
-    stats->battery_volt_mv = 0;
-
-    if (R_FAILED(smInitialize()))
-        return;
     Result rc = psmInitialize();
-    smExit();
     if (R_FAILED(rc)) {
         LOGF("telemetry: psmInitialize failed rc=0x%x\n", rc);
         return;
@@ -153,11 +130,21 @@ bool telemetry_collect(TelemetryStats *out) {
     if (!out)
         return false;
     memset(out, 0, sizeof(*out));
+    out->soc_temp_c = -128;
+    out->pcb_temp_c = -128;
+    out->fan_percent = -1;
+    out->battery_temp_c = -128;
 
-    read_clocks(out);
-    read_temperatures(out);
-    read_fan_info(out);
-    read_battery_info(out);
+    if (R_SUCCEEDED(smInitialize())) {
+        read_clocks(out);
+        read_temperatures(out);
+        read_fan_info(out);
+        read_battery_info(out);
+        smExit();
+    } else {
+        LOGF("telemetry: smInitialize failed\n");
+    }
+
     read_sd_space(out);
 
     u64 pid = 0, tid = 0;

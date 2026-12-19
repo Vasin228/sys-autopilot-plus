@@ -46,8 +46,10 @@ it to the root of your SD card. Or build from source and copy the contents of
 
 ```
 atmosphere/contents/4200000000004150/exefs.nsp
+atmosphere/contents/4200000000004150/toolbox.json
 atmosphere/contents/4200000000004150/flags/boot2.flag
 config/sys-autopilot/config.ini
+switch/sys-autopilot/sys-autopilot.nro   # optional standalone dev app (hbmenu)
 ```
 
 Reboot. The server starts automatically at boot (boot2) and listens on port
@@ -114,7 +116,7 @@ zeroconf mechanism used by printers and Chromecasts). Two things are exposed:
 
   | TXT key | Example | Meaning |
   |---|---|---|
-  | `version` | `1.5.3a` | sys-autopilot version |
+  | `version` | `1.7.5` | sys-autopilot version |
   | `path` | `/mcp` | MCP endpoint path |
   | `auth` | `oauth` / `token` / `none` | Configured auth scheme |
   | `model` | `oled` | Console model (`v1`/`v2`/`lite`/`oled`) |
@@ -124,13 +126,20 @@ zeroconf mechanism used by printers and Chromecasts). Two things are exposed:
 Browse from any machine on the same network:
 
 ```sh
-# Convenience wrapper (auto-detects dns-sd or avahi):
+# Recommended cross-platform discovery (UDP broadcast port 4151 + /24 TCP 4150 fallback):
+python scripts/discover.py --json
+
+# Convenience mDNS wrapper (auto-detects dns-sd or avahi):
 scripts/discover.sh
 
 # …or use the platform tools directly:
 dns-sd -B _sys-autopilot._tcp           # macOS / Windows (Bonjour)
 avahi-browse -r _sys-autopilot._tcp     # Linux (avahi-utils)
 ```
+
+In addition to mDNS, the sysmodule responds to UDP broadcast probes containing
+`SYS_AUTOPILOT_DISCOVER` on port `4151` with a JSON packet carrying `host`,
+`ip`, `port`, and `version` (used by `scripts/discover.py`).
 
 The serial-based default keeps multiple consoles from colliding; set an
 explicit `hostname` in `config.ini` if you'd prefer a friendly name.
@@ -203,7 +212,9 @@ Details:
 | `set_stick` | Analog stick (`side`, `x`/`y` in -1..1, optional `durationMs`) |
 | `touch_screen` | Tap or swipe touchscreen in 1280x720 (`x`, `y`, optional `x2`/`y2`, `durationMs`) |
 | `clear_input` | Release everything, recenter sticks |
-| `controller_handshake` | Press L+R for 300ms to pair the virtual Pro Controller as Player 1 |
+| `controller_handshake` | Press L+R for 300ms to pair the virtual Pro Controller as Player 1 (optional `screenshot`, `screenshotDelayMs`) |
+| `controller_attach` | Explicitly attach the virtual HDLS Pro Controller |
+| `controller_detach` | Detach the virtual HDLS Pro Controller and release its work buffer (use before opening the system Controllers applet) |
 | `status` | Server version, firmware, controller state, uptime, battery % / charging |
 | `list_directory` | JSON listing of an SD card directory |
 | `read_file` | Read text files (32 KB pages, negative `offset` = tail) — ideal for logs |
@@ -307,9 +318,10 @@ All paths are rooted at the SD card (`sdmc:`); `..` traversal is rejected.
 ```
 GET    /files?path=/switch/myapp/log.txt          download / read a file
 GET    /files?path=/switch/myapp/log.txt&offset=-4096   tail: last 4 KB
+GET    /files?path=/switch/myapp/log.txt&offset=0&length=4096   read a byte slice
 GET    /files/hash?path=/switch/myapp.nro          SHA-256 digest (JSON)
 GET    /files?path=/switch/                       directory listing (JSON)
-PUT    /files?path=/switch/myapp.nro              upload (raw body, atomic via .tmp)
+PUT    /files?path=/switch/myapp.nro              upload (raw body, atomic via .tmp, returns 201)
 DELETE /files?path=/switch/myapp.nro              delete file / empty dir
 ```
 
@@ -449,7 +461,7 @@ GET /status
 ```
 
 ```json
-{"version":"1.1.0","firmware":"19.0.1","controllerAttached":true,"uptimeSeconds":4242,"batteryPercent":87,"charging":true}
+{"version":"1.7.5","firmware":"23.6.0","controllerAttached":false,"uptimeSeconds":4242,"batteryPercent":87,"charging":true}
 ```
 
 `batteryPercent`/`charging` are included when the battery service is available.
@@ -469,14 +481,22 @@ POST /settings/airplane    (empty body)    disable wireless (one-way)
 GET  /settings/auto-time                   -> {"autoTime":true}
 POST /settings/auto-time   {"autoTime":false}
 GET  /settings/datetime                    -> {"year":2026,...,"timezone":"America/New_York"}
-POST /settings/datetime    {"year":2026,"month":6,"day":19,"hour":14,"minute":30,"timezone":"America/New_York"}
+POST /settings/datetime    {"year":2026,"month":6,"day":19,"hour":14,"minute":30}
 ```
 
 `POST /settings/datetime` accepts any subset of fields (omitted ones keep their
-current value), interprets the time in the given/current timezone, and disables
-internet time sync so the manual value sticks. `theme` updates the stored
-setting immediately but the HOME menu only shows it after it reloads
+current value) in local time. To make a manual clock stick, call
+`POST /settings/auto-time` with `{"autoTime":false}` separately. `theme` updates
+the stored setting immediately but the HOME menu only shows it after it reloads
 (sleep/wake or reboot).
+
+### Power control
+
+```
+POST /power/sleep     enter sleep mode (response flushes first)
+POST /power/restart   reboot console
+POST /power/off       power off console
+```
 
 ```sh
 curl -X POST "http://<ip>:4150/settings/theme" \
@@ -490,7 +510,7 @@ curl "http://<ip>:4150/settings/brightness"
 
 ### Telemetry
 
-Retrieve live hardware clocks, temperatures, battery stats, active process information, and frame presentation counters:
+Retrieve live hardware clocks, temperatures, fan speed, battery stats, SD card space, and active foreground process info:
 
 ```
 GET /telemetry
@@ -508,33 +528,42 @@ GET /telemetry
     "pcb": 34,
     "battery": 32
   },
+  "fan": {
+    "percent": 35
+  },
   "battery": {
     "percent": 100,
     "charging": true,
     "voltageMv": 4208
   },
+  "sdCard": {
+    "freeBytes": 68719476736,
+    "totalBytes": 274877906944
+  },
   "process": {
     "running": true,
     "pid": 85,
     "titleId": "0100000000001000"
-  },
-  "game": {
-    "active": true,
-    "frames": 12450,
-    "swaps": 12450
   }
 }
 ```
 
 ### Process Management
 
-Remotely launch installed software, launch homebrew NROs, or terminate running titles:
+Remotely query, launch installed software, launch homebrew NROs, or terminate running titles:
 
 ```
-POST /process/launch_title    {"titleId":"0100000000010000"}
-POST /process/launch_nro      {"path":"/switch/app.nro"}
+GET  /process                 {"running":true,"pid":85,"titleId":"0100000000010000"}
+POST /process/launch_title    {"titleId":"0100000000010000"}  (alias: /process/launch)
+POST /process/launch_nro      {"path":"/switch/app.nro"[,"args":"..."][,"host_title_id":"0100..."]}  (alias: /process/launch-nro)
 POST /process/terminate       (terminates the active foreground process)
 ```
+
+If `host_title_id` is omitted for `/process/launch_nro`, the module checks
+`sdmc:/atmosphere/config/override_config.ini`; if unset (e.g. 4IFIR /
+`override_any_app=true`), it selects the first installed base app and holds `R`
+across launch to enter `hbmenu` with `hbmenu_nextload.cfg`. Returns clear
+`400`/`404`/`409`/`500` JSON errors on failure.
 
 ```sh
 # Launch an installed title
@@ -554,7 +583,7 @@ curl -X POST http://<ip>:4150/process/terminate
 Inspect the latest fatal crash dump recorded by Atmosphère:
 
 ```
-GET /diagnostics/crash
+GET /diagnostics/crash[?title_id=0100...][&clear=true]
 ```
 
 ```json
@@ -577,13 +606,16 @@ If no crash dump is present:
 Directly inspect and modify active application virtual RAM memory (feature parity with `sys-botbase`). Ideal for automation bots, real-time memory viewing, game state observation, and trainers:
 
 ```
-GET  /memory/layout                      Active process PID, Title ID, Build ID, RTLD, Main, Heap, Alias bases
-GET  /memory/query?address=...[&base=...] Query region mapping, size, and permissions (R/W/X)
-POST /memory/peek                        Read raw memory bytes (full hex and u32/u64 decoded, up to 4096 bytes)
-POST /memory/poke                        Write raw memory bytes (hex string or u8..u64 integer)
-POST /memory/pointer                     Resolve pointer chain (base + offsets[]) with optional read or write
-POST /memory/search                      Search heap/main/alias for hex pattern or typed integer (up to 64 matches)
+GET      /memory/layout                      Active process PID, Title ID, Build ID, module count, RTLD, Main, Heap, Alias bases & sizes
+GET|POST /memory/query?address=...[&base=...] Query region mapping, size, and permissions (R/W/X)
+POST     /memory/peek                        Read raw memory bytes (up to 4096B; alias: /memory/read)
+POST     /memory/poke                        Write raw memory bytes (hex or u8..u64; alias: /memory/write)
+POST     /memory/pointer                     Resolve pointer chain (base + offsets[]) with optional read or write
+POST     /memory/search                      Search heap/main/alias for hex pattern or typed integer (up to 64 matches)
 ```
+
+`offset` is accepted as an alias for `address`, and `max_results` as an alias
+for `maxResults`. Returns HTTP `409` when no foreground application is running.
 
 Supported `base` references:
 - `main`: Relative to Main NSO base address (code/data).
@@ -637,26 +669,39 @@ source/main.c          sysmodule entry (heap, __appInit service setup)
 source/common/         shared server core
   config.c             INI config loader (writes default on first boot)
   http.c               minimal HTTP/1.1 parser + responses + Bearer/Basic auth
-  server.c             non-blocking listen/accept loop (HTTP + mDNS)
+  server.c             non-blocking listen/accept loop (HTTP + mDNS + UDP 4151)
   mdns.c               mDNS / DNS-SD responder (<hostname>.local + service)
+  netif.c              nifm IPv4 lookup + debounced change detection
   device_info.c        device facts for the DNS-SD TXT record (model/fw/ams)
   routes.c             REST endpoint dispatch, /status
   mcp.c                MCP endpoint: JSON-RPC 2.0 dispatch + tools
   mcp_tools.h          generated tools/list payload (scripts/gen_tools.py)
+  oauth.c              OAuth 2.1 metadata, PKCE auth-code flow, tokens.txt
+  power.c              PSC sleep/wake hooks + SPSM power actions
   jstream.c            streaming JSON pre-pass (diverts upload content to disk)
   json.c               jsmn wrapper helpers (parse/get/escape)
   base64.c             streaming base64 encoder/decoder
+  sha256.c             streaming SHA-256 helper
   buttons.c            button name table (host-testable)
   apiargs.c            shared JSON argument parsing (REST + MCP)
+  scratch.c            shared 512 KB scratch buffer (zero redundant BSS)
+  log.c                optional SD-card file logger (gated by config.ini)
   screen.c             caps:sc JPEG capture
-  input.c              HDLS virtual Pro Controller
+  input.c              HDLS virtual Pro Controller + touchscreen autopilot
   files.c              SD card file/directory endpoints + helpers
+  process.c            pm:dmnt / pm:shell process control & launch_nro
+  memory.c             ldr:dmnt + debug SVC memory layout/query/peek/poke/search
+  telemetry.c          clkrst/ts/fan/psm/statvfs hardware telemetry
+  diagnostics.c        Atmosphère crash report reader
+  titles.c             installed title enumeration (NCM + NS)
+  network.c            DNS profile read/write (nifm:a)
   settings.c           system settings (theme/nickname/brightness/volume/battery)
-  install.c            streamed NSP installer (PFS0 parse + NCM + content-meta)
+  install.c            streamed NSP/XCI installer (PFS0/HFS0 + NCM + meta)
   nx_ext.c             ns/es IPC wrappers libnx doesn't expose (record/ticket)
 lib/jsmn/              vendored JSON tokenizer (MIT)
 app/                   dev .nro flavor
 tests/                 host-side test suite (./tests/run.sh)
+scripts/discover.py    cross-platform discovery (UDP 4151 + /24 TCP fallback)
 scripts/discover.sh    find consoles on the LAN via DNS-SD (dns-sd/avahi)
 sys-autopilot.json     NPDM descriptor (title ID 4200000000004150, services:
                        bsd:u caps:sc hid:dbg set:sys fsp-srv spl: nifm:u
@@ -683,12 +728,14 @@ GitHub Release with the SD-card zip and dev `.nro` attached.
 
 ## Notes & limitations
 
-- Screenshots fail (HTTP 500 / tool error with the Horizon result code) in the
-  rare contexts where the OS blocks capture.
-- The server is single-threaded by design: input taps with a duration block
-  until released, which conveniently serializes agent actions. Socket I/O is
-  non-blocking under the hood (poll()-based with a 10s inactivity timeout),
-  so a stalled or misbehaving client cannot wedge the server.
+- Screenshots return `HTTP 503` (JSON with Horizon result code) during scene
+  transitions or contexts where `caps:sc` blocks capture.
+- The server is single-threaded by design and sends `Connection: close` on each
+  response (draining unread request bodies first) so pooled HTTP clients never
+  hit `WinError 10054` / `ConnectionResetError`. Input taps with a duration
+  block until released, which naturally serializes agent actions. Socket I/O
+  is non-blocking under the hood (`poll()`-based with a 10s inactivity timeout),
+  so a stalled client cannot wedge the server.
 - MCP transport details: stateless (no session IDs), plain JSON responses (no
   SSE), `GET /mcp` returns 405, JSON-RPC batching unsupported (removed in MCP
   2025-06-18 anyway).

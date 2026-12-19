@@ -40,7 +40,7 @@ tools = [
         "inputSchema": {"type": "object", "properties": {
             "buttons": buttons_prop(),
             "durationMs": {"type": "integer",
-                           "description": "How long to hold before releasing, in ms. Default 100, max 10000."},
+                           "description": "How long to hold before releasing, in ms. Default 200, max 10000."},
             **screenshot_props(),
         }, "required": ["buttons"]},
     },
@@ -54,7 +54,7 @@ tools = [
                      "description": "Sequence of taps (max 32).",
                      "items": {"type": "object", "properties": {
                          "buttons": buttons_prop(),
-                         "durationMs": {"type": "integer", "description": "Hold time in ms. Default 100."},
+                         "durationMs": {"type": "integer", "description": "Hold time in ms. Default 200."},
                          "delayAfterMs": {"type": "integer", "description": "Pause after release in ms. Default 150."},
                      }, "required": ["buttons"]}},
             **screenshot_props(),
@@ -356,7 +356,7 @@ tools = [
         "inputSchema": {"type": "object", "properties": {
             "path": {"type": "string", "description": "Absolute path to .nro on SD card (e.g. /switch/myapp/app.nro)."},
             "args": {"type": "string", "description": "Optional space-separated command-line arguments."},
-            "host_title_id": {"type": "string", "description": "Optional host title ID (defaults to 010000000000100D hbmenu)."}
+            "host_title_id": {"type": "string", "description": "Optional host title ID. If omitted, uses override_config.ini or the first installed base app with R held (4IFIR / override_any_app compatible)."}
         }, "required": ["path"]},
     },
     {
@@ -369,7 +369,7 @@ tools = [
         "description": "Press L+R simultaneously for 300ms to pair the virtual Pro Controller as Player 1 on controller-connect prompts.",
         "inputSchema": {"type": "object", "properties": {
             "screenshot": {"type": "boolean", "description": "If true, also return a screenshot after the handshake."},
-            "delayMs": {"type": "integer", "description": "Milliseconds to wait before capturing the screenshot (default 300)."}
+            "screenshotDelayMs": {"type": "integer", "description": "Milliseconds to wait before capturing the screenshot (default 250)."}
         }},
     },
     {
@@ -397,7 +397,7 @@ tools = [
     },
     {
         "name": "get_memory_layout",
-        "description": "Read the active game/application process memory map: PID, Title ID, Build ID, module count, RTLD base, Main NSO base & size, Heap base & size, and Alias region base & size.",
+        "description": "Read the active game/application process memory map: PID, Title ID, Build ID, module count, RTLD base & size, Main NSO base & size, Heap base & size, and Alias region base & size.",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {

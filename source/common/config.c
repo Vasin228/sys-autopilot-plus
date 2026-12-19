@@ -142,8 +142,9 @@ const char *config_hostname(const Config *cfg, const char *serial,
         return out;
 
     if (cfg->hostname[0] != '\0') {
-        snprintf(out, cap, "%s", cfg->hostname);
-        return out;
+        size_t len = append_sanitized(out, cap, 0, cfg->hostname);
+        if (len > 0)
+            return out;
     }
 
     // Auto: "switch-<last N serial chars>" (or just "switch" without a serial).

@@ -133,6 +133,7 @@ dist: all
 clean:
 	@echo clean ...
 	@rm -fr $(BUILD) dist $(TARGET).nsp $(TARGET).nso $(TARGET).npdm $(TARGET).elf
+	@$(MAKE) -C app clean
 
 
 #---------------------------------------------------------------------------------

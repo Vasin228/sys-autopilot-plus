@@ -9,6 +9,9 @@
 static bool g_nifm_ready;
 static bool g_have_last_addr;
 static uint32_t g_last_addr; // last sampled s_addr (0 = none/loopback)
+static uint8_t g_zero_streak; // consecutive empty/failed reads before dropping baseline
+
+#define NETIF_ZERO_DEBOUNCE_COUNT 3
 
 bool netif_init(void) {
     if (g_nifm_ready)
@@ -57,12 +60,25 @@ bool netif_ipv4_changed(void) {
     if (!g_nifm_ready)
         return false;
     uint32_t cur = 0; // 0 means no usable address right now
-    netif_current_ipv4(&cur);
+    bool ok = netif_current_ipv4(&cur);
     if (!g_have_last_addr) {
         g_have_last_addr = true;
-        g_last_addr = cur;
+        g_last_addr = ok ? cur : 0;
+        g_zero_streak = 0;
         return false; // baseline
     }
+    if (!ok || cur == 0) {
+        // Ignore transient nifm glitches under heavy game/SD load so we don't
+        // tear down listening sockets on a single failed IPC call.
+        if (g_last_addr == 0)
+            return false;
+        if (++g_zero_streak < NETIF_ZERO_DEBOUNCE_COUNT)
+            return false;
+        g_zero_streak = 0;
+        g_last_addr = 0;
+        return true;
+    }
+    g_zero_streak = 0;
     if (cur != g_last_addr) {
         g_last_addr = cur;
         return true;
@@ -73,6 +89,7 @@ bool netif_ipv4_changed(void) {
 void netif_reset_baseline(void) {
     g_have_last_addr = true;
     g_last_addr = 0;
+    g_zero_streak = 0;
 }
 
 #else // host / test build

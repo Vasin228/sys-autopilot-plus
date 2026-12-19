@@ -1,6 +1,7 @@
 #include "server.h"
 #include "http.h"
 #include "input.h"
+#include "json.h"
 #include "mdns.h"
 #include "netif.h"
 #include "oauth.h"
@@ -17,6 +18,7 @@
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <switch.h>
 
@@ -111,11 +113,14 @@ static void handle_discovery_udp(int fd, int http_port, const MdnsConfig *mdns_c
         const uint8_t *o = (const uint8_t *)&s_addr;
         snprintf(ipstr, sizeof(ipstr), "%u.%u.%u.%u", o[0], o[1], o[2], o[3]);
     }
-    char reply[256];
+    char esc_host[160];
+    const char *raw_host = mdns_ready ? mdns_cfg->host : "";
+    if (json_escape(raw_host, strlen(raw_host), esc_host, sizeof(esc_host)) == (size_t)-1)
+        esc_host[0] = '\0';
+    char reply[320];
     int rlen = snprintf(reply, sizeof(reply),
                         "{\"service\":\"sys-autopilot\",\"host\":\"%s\",\"ip\":\"%s\",\"port\":%d,\"version\":\"%s\"}",
-                        mdns_ready ? mdns_cfg->host : "",
-                        ipstr, http_port, routes_app_version());
+                        esc_host, ipstr, http_port, routes_app_version());
     if (rlen > 0 && (size_t)rlen < sizeof(reply)) {
         sendto(fd, reply, (size_t)rlen, 0, (struct sockaddr *)&from, fromlen);
     }
@@ -213,39 +218,27 @@ static ConnDisp handle_one(int fd, const Config *cfg) {
 
     routes_handle(&req);
     // Always drain unread request body before shutdown/close so Horizon bsd:s
-    // sends a clean TCP FIN instead of TCP RST (WinError 10054).
-    drain_body(&req);
+    // sends a clean TCP FIN instead of TCP RST (WinError 10054). Skip when the
+    // socket was handed off to the MJPEG streamer (req.fd < 0).
+    if (req.fd >= 0)
+        drain_body(&req);
     return CONN_CLOSE;
 }
 
-// Serves an accepted connection (one or more keep-alive requests).
+// Serves one accepted connection. The server is single-threaded and always
+// advertises Connection: close so pooled HTTP clients never hit WinError 10054
+// from reusing a closed socket.
 static void handle_connection(int fd, const Config *cfg) {
     // Non-blocking I/O: the http layer waits via poll() with an inactivity
     // timeout, so a stalled client can't wedge the server, and the idle
     // callback keeps running during slow transfers.
     set_nonblocking(fd);
-
-    // Serve multiple requests on one connection (HTTP/1.1 keep-alive). Bounded
-    // so a single client can't monopolize the single-threaded server; the next
-    // read blocks on the 10s http I/O timeout, so an idle peer disconnects. MCP
-    // clients reuse the socket across initialize -> initialized -> tools/list,
-    // so closing after each response broke their transport.
-    for (int served = 0; served < 64; served++) {
-        if (fd == g_stream_fd)
-            break;
-        if (handle_one(fd, cfg) != CONN_KEEP)
-            break;
-        if (fd == g_stream_fd)
-            break;
-        // Keep-alive: only stay if the next request is already arriving. The
-        // server is single-threaded, so blocking here on a quiet socket would
-        // starve everyone else; if the peer isn't immediately pipelining, close
-        // and let it reconnect (the response already advertised keep-alive, so
-        // pooled clients just open a fresh socket).
-        struct pollfd p = { .fd = fd, .events = POLLIN };
-        if (poll(&p, 1, 50) <= 0)
-            break;
-    }
+#ifdef TCP_NODELAY
+    int nodelay = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+#endif
+    if (fd != g_stream_fd)
+        handle_one(fd, cfg);
 }
 
 // Sleeps ~1s in 100ms slices, invoking the idle callback each slice so the
@@ -280,10 +273,11 @@ void server_run(const Config *cfg, ServerIdleCb idle) {
     // changes (sends fail with EHOSTUNREACH until then) instead of giving up.
     int mdns_announce_left = 0;
 
-    // Throttle for the periodic nifm IP-change check (~2s based on system ticks)
-    // and periodic mDNS keepalive re-announce (~60s).
+    // Throttle for the periodic nifm IP-change check (~2s based on system ticks),
+    // periodic mDNS keepalive re-announce (~60s), and failed announce retry (~2s).
     u64 last_netcheck_tick = armGetSystemTick();
     u64 last_mdns_tick = last_netcheck_tick;
+    u64 last_mdns_retry_tick = 0;
 
     // Let the http I/O layer drive the idle callback and abort transfers on sleep.
     g_user_idle = idle;
@@ -354,12 +348,10 @@ void server_run(const Config *cfg, ServerIdleCb idle) {
         if (armTicksToNs(now_tick - last_netcheck_tick) >= 2000000000ULL) {
             last_netcheck_tick = now_tick;
             if (netif_ipv4_changed()) {
-                LOGF("server: IP changed; rebuilding sockets\n");
-                server_stop_stream();
-                if (listen_fd >= 0) {
-                    close(listen_fd);
-                    listen_fd = -1;
-                }
+                uint32_t cur_ip = 0;
+                bool have_ip = netif_current_ipv4(&cur_ip);
+                LOGF("server: IP changed (have_ip=%d); rebuilding %s sockets\n",
+                     have_ip ? 1 : 0, have_ip ? "all" : "discovery");
                 if (mdns_fd >= 0) {
                     mdns_close(mdns_fd);
                     mdns_fd = -1;
@@ -369,6 +361,16 @@ void server_run(const Config *cfg, ServerIdleCb idle) {
                     disc_fd = -1;
                 }
                 mdns_ready = false; // re-query the IP on the next iteration
+                last_mdns_retry_tick = 0;
+                if (have_ip) {
+                    // Only tear down the INADDR_ANY listener and active stream
+                    // when a new usable IP actually arrived (e.g. wake/DHCP renew).
+                    server_stop_stream();
+                    if (listen_fd >= 0) {
+                        close(listen_fd);
+                        listen_fd = -1;
+                    }
+                }
             }
         }
 
@@ -417,8 +419,16 @@ void server_run(const Config *cfg, ServerIdleCb idle) {
         // EHOSTUNREACH; retrying each iteration means we keep trying for as
         // long as it takes rather than burning the burst on dead sends.
         if (mdns_fd >= 0 && mdns_announce_left > 0) {
-            if (mdns_announce(mdns_fd, &mdns_cfg))
-                mdns_announce_left--;
+            bool retry_ready = (last_mdns_retry_tick == 0) ||
+                               (armTicksToNs(now_tick - last_mdns_retry_tick) >= 2000000000ULL);
+            if (retry_ready) {
+                if (mdns_announce(mdns_fd, &mdns_cfg)) {
+                    mdns_announce_left--;
+                    last_mdns_retry_tick = 0;
+                } else {
+                    last_mdns_retry_tick = now_tick;
+                }
+            }
         }
 
         struct pollfd pfds[3];
@@ -477,7 +487,11 @@ void server_run(const Config *cfg, ServerIdleCb idle) {
         }
 
         if (pr < 0) {
-            // bsd service hiccup; rebuild both sockets.
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
+                svcSleepThread(5000000LL); // 5ms transient hiccup backoff
+                continue;
+            }
+            // bsd service hiccup; rebuild sockets.
             LOGF("server: poll failed (errno=%d), rebuilding listener\n", errno);
             server_stop_stream();
             close(listen_fd);
@@ -485,6 +499,10 @@ void server_run(const Config *cfg, ServerIdleCb idle) {
             if (mdns_fd >= 0) {
                 mdns_close(mdns_fd);
                 mdns_fd = -1;
+            }
+            if (disc_fd >= 0) {
+                close(disc_fd);
+                disc_fd = -1;
             }
             if (!retry_wait(idle))
                 break;
@@ -535,17 +553,19 @@ void server_run(const Config *cfg, ServerIdleCb idle) {
 
         int client = accept(listen_fd, NULL, NULL);
         if (client < 0) {
-            // EAGAIN / EWOULDBLOCK: spurious wakeup on the non-blocking listener.
-            if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                svcSleepThread(2000000LL); // 2ms yield
+            // Transient or peer-aborted accept errors must not tear down the
+            // listener socket during heavy game/loading spikes.
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK ||
+                errno == ECONNABORTED || errno == EPROTO ||
+                errno == ENOBUFS || errno == ENOMEM ||
+                errno == EMFILE || errno == ENFILE) {
+                svcSleepThread(5000000LL); // 5ms yield
                 continue;
             }
             LOGF("server: accept failed (errno=%d), rebuilding listener\n", errno);
             svcSleepThread(50000000LL); // 50ms yield
-            if (errno != EINTR) {
-                close(listen_fd);
-                listen_fd = -1;
-            }
+            close(listen_fd);
+            listen_fd = -1;
             continue;
         }
 

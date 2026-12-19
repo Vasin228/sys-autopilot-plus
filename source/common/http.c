@@ -51,9 +51,14 @@ static bool io_wait(int fd, short events) {
                 continue;
             return false;
         }
-        // On POLLERR/POLLHUP, return true so recv/send surfaces the error.
-        if (pr > 0 && (pfd.revents & (events | POLLERR | POLLHUP)))
-            return true;
+        // On POLLERR/POLLHUP/POLLNVAL, return true on err/hup so recv/send surfaces
+        // the error, and false immediately on POLLNVAL instead of spinning 10s.
+        if (pr > 0) {
+            if (pfd.revents & POLLNVAL)
+                return false;
+            if (pfd.revents & (events | POLLERR | POLLHUP))
+                return true;
+        }
         waited_ms += HTTP_POLL_SLICE_MS;
     }
     return false;
@@ -82,9 +87,11 @@ static const char *status_reason(int code) {
         case 100: return "Continue";
         case 200: return "OK";
         case 201: return "Created";
+        case 202: return "Accepted";
         case 204: return "No Content";
         case 400: return "Bad Request";
         case 401: return "Unauthorized";
+        case 403: return "Forbidden";
         case 404: return "Not Found";
         case 405: return "Method Not Allowed";
         case 409: return "Conflict";
@@ -129,7 +136,10 @@ static void url_decode(const char *src, size_t srclen, char *out, size_t outsz) 
         } else if (c == '%' && i + 2 < srclen && isxdigit((unsigned char)src[i+1]) &&
                    isxdigit((unsigned char)src[i+2])) {
             char hex[3] = { src[i+1], src[i+2], 0 };
-            out[o++] = (char)strtol(hex, NULL, 16);
+            char dec = (char)strtol(hex, NULL, 16);
+            if (dec == '\0')
+                continue; // skip embedded NUL (%00) to avoid silent truncation
+            out[o++] = dec;
             i += 2;
         } else {
             out[o++] = c;
@@ -404,7 +414,31 @@ void http_send_json(int fd, int code, const char *fmt, ...) {
 }
 
 void http_send_error(int fd, int code, const char *msg) {
-    http_send_json(fd, code, "{\"error\":\"%s\"}", msg);
+    char esc[512];
+    size_t o = 0;
+    const char *p = msg ? msg : "error";
+    while (*p && o + 2 < sizeof(esc)) {
+        unsigned char c = (unsigned char)*p++;
+        if (c == '"' || c == '\\') {
+            esc[o++] = '\\';
+            esc[o++] = (char)c;
+        } else if (c == '\n') {
+            esc[o++] = '\\';
+            esc[o++] = 'n';
+        } else if (c == '\r') {
+            esc[o++] = '\\';
+            esc[o++] = 'r';
+        } else if (c == '\t') {
+            esc[o++] = '\\';
+            esc[o++] = 't';
+        } else if (c < 0x20) {
+            continue;
+        } else {
+            esc[o++] = (char)c;
+        }
+    }
+    esc[o] = '\0';
+    http_send_json(fd, code, "{\"error\":\"%s\"}", esc);
 }
 
 void http_send_unauthorized(const HttpRequest *req, bool offer_basic, bool offer_bearer) {
@@ -413,6 +447,7 @@ void http_send_unauthorized(const HttpRequest *req, bool offer_basic, bool offer
     size_t cn = 0;
     if (offer_bearer) {
         bool host_safe = req->host[0] != '\0' && strchr(req->host, '"') == NULL &&
+                         strchr(req->host, '\\') == NULL &&
                          strchr(req->host, '\r') == NULL && strchr(req->host, '\n') == NULL;
         int w;
         if (host_safe) {

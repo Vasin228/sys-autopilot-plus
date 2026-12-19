@@ -7,11 +7,16 @@
 #include "common/config.h"
 #include "common/device_info.h"
 #include "common/input.h"
+#include "common/install.h"
 #include "common/netif.h"
 #include "common/oauth.h"
 #include "common/power.h"
 #include "common/server.h"
 #include "common/settings.h"
+
+#ifndef APP_VERSION
+#define APP_VERSION "0.0.0-dev"
+#endif
 
 static PadState g_pad;
 
@@ -67,7 +72,7 @@ int main(int argc, char* argv[])
     struct in_addr addr = { .s_addr = gethostid() };
     char hostname[64];
     config_hostname(&cfg, device_info_get()->serial, hostname, sizeof(hostname));
-    printf("sys-autopilot (dev app)\n");
+    printf("sys-autopilot v%s (dev app)\n", APP_VERSION);
     printf("Listening on http://%s:%d\n", inet_ntoa(addr), cfg.port);
     printf("Discoverable at http://%s.local:%d\n", hostname, cfg.port);
     printf("Press + to exit.\n\n");
@@ -75,7 +80,11 @@ int main(int argc, char* argv[])
 
     server_run(&cfg, app_idle);
 
+    install_exit();
     settings_exit();
+    netif_exit();
+    power_spsm_exit();
+    power_exit();
     input_exit();
     capsscExit();
     hiddbgExit();

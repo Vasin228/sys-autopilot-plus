@@ -103,9 +103,11 @@ static void upload_cleanup(void) {
 // Sends {"jsonrpc":"2.0","id":<id>,"<key>":<value>} with exact Content-Length.
 static void send_rpc_value(int fd, const char *id, const char *key,
                            const char *value, size_t value_len) {
-    char head[96];
+    char head[128];
     int hn = snprintf(head, sizeof(head), "{\"jsonrpc\":\"2.0\",\"id\":%s,\"%s\":",
                       id, key);
+    if (hn < 0 || (size_t)hn >= sizeof(head))
+        return;
     http_send_header(fd, 200, "application/json", (size_t)hn + value_len + 1);
     http_write_all(fd, head, (size_t)hn);
     http_write_all(fd, value, value_len);
@@ -113,8 +115,13 @@ static void send_rpc_value(int fd, const char *id, const char *key,
 }
 
 static void send_rpc_error(int fd, const char *id, int code, const char *msg) {
+    char esc[200];
+    if (json_escape(msg ? msg : "error", strlen(msg ? msg : "error"), esc, sizeof(esc)) == (size_t)-1)
+        snprintf(esc, sizeof(esc), "error");
     char val[256];
-    int n = snprintf(val, sizeof(val), "{\"code\":%d,\"message\":\"%s\"}", code, msg);
+    int n = snprintf(val, sizeof(val), "{\"code\":%d,\"message\":\"%s\"}", code, esc);
+    if (n < 0 || (size_t)n >= sizeof(val))
+        return;
     send_rpc_value(fd, id, "error", val, (size_t)n);
 }
 
@@ -122,8 +129,10 @@ static void send_rpc_error(int fd, const char *id, int code, const char *msg) {
 static void send_result_stream(int fd, const char *id, const char *pre,
                                const char *payload, size_t payload_len,
                                const char *post) {
-    char head[96];
+    char head[128];
     int hn = snprintf(head, sizeof(head), "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":", id);
+    if (hn < 0 || (size_t)hn >= sizeof(head))
+        return;
     size_t total = (size_t)hn + strlen(pre) + payload_len + strlen(post) + 1;
     http_send_header(fd, 200, "application/json", total);
     http_write_all(fd, head, (size_t)hn);
@@ -179,8 +188,10 @@ static void send_tool_text_and_image(int fd, const char *id, const char *text,
                                      const u8 *jpeg, u64 jpeg_size) {
     static const char img_pre[] = "\"},{\"type\":\"image\",\"data\":\"";
     static const char img_post[] = "\",\"mimeType\":\"image/jpeg\"}],\"isError\":false}";
-    char head[96];
+    char head[128];
     int hn = snprintf(head, sizeof(head), "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":", id);
+    if (hn < 0 || (size_t)hn >= sizeof(head))
+        return;
     size_t b64len = b64_encoded_len((size_t)jpeg_size);
     size_t total = (size_t)hn + sizeof(TEXT_PRE) - 1 + strlen(text) +
                    sizeof(img_pre) - 1 + b64len + sizeof(img_post) - 1 + 1;
@@ -218,7 +229,8 @@ static void send_input_result_opt_screenshot(HttpRequest *req, const char *id,
         return;
     }
 
-    int delay = get_int_or(doc, args, "screenshotDelayMs", 250);
+    int delay = get_int_or(doc, args, "screenshotDelayMs",
+                           get_int_or(doc, args, "delayMs", 250));
     if (delay < 0) delay = 0;
     if (delay > INPUT_MAX_DURATION_MS) delay = INPUT_MAX_DURATION_MS;
     if (delay > 0)
@@ -260,8 +272,10 @@ static void tool_screenshot(HttpRequest *req, const char *id, const JsonDoc *doc
 
     static const char pre[] = "{\"content\":[{\"type\":\"image\",\"data\":\"";
     static const char post[] = "\",\"mimeType\":\"image/jpeg\"}],\"isError\":false}";
-    char head[96];
+    char head[128];
     int hn = snprintf(head, sizeof(head), "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":", id);
+    if (hn < 0 || (size_t)hn >= sizeof(head))
+        return;
     size_t b64len = b64_encoded_len((size_t)size);
     size_t total = (size_t)hn + sizeof(pre) - 1 + b64len + sizeof(post) - 1 + 1;
 
@@ -543,8 +557,14 @@ static void tool_upload_file(HttpRequest *req, const char *id, const JsonDoc *do
         return;
     }
     if (g_upload.f) {
-        fclose(g_upload.f);
+        bool write_ok = fflush(g_upload.f) == 0 && !ferror(g_upload.f);
+        int close_rc = fclose(g_upload.f);
         g_upload.f = NULL;
+        if (!write_ok || close_rc != 0) {
+            remove(MCP_UPLOAD_TMP);
+            send_tool_error(req->fd, id, "failed to flush upload file");
+            return;
+        }
     } else {
         // Empty base64 string (content: "") — create empty temp file cleanly.
         FILE *ef = fopen(MCP_UPLOAD_TMP, "wb");
@@ -552,14 +572,21 @@ static void tool_upload_file(HttpRequest *req, const char *id, const JsonDoc *do
             send_tool_error(req->fd, id, "failed to create empty upload file");
             return;
         }
-        fclose(ef);
+        if (fclose(ef) != 0) {
+            remove(MCP_UPLOAD_TMP);
+            send_tool_error(req->fd, id, "failed to finalize empty upload file");
+            return;
+        }
     }
 
     files_mkdirs_for(fspath);
-    remove(fspath); // rename() does not overwrite on all newlib targets
     if (rename(MCP_UPLOAD_TMP, fspath) != 0) {
-        send_tool_error(req->fd, id, "failed to move upload into place");
-        return;
+        remove(fspath); // rename() does not overwrite on all newlib targets
+        if (rename(MCP_UPLOAD_TMP, fspath) != 0) {
+            remove(MCP_UPLOAD_TMP);
+            send_tool_error(req->fd, id, "failed to move upload into place");
+            return;
+        }
     }
 
     char msg[820];
@@ -1089,7 +1116,7 @@ static void tool_get_telemetry(HttpRequest *req, const char *id) {
     }
     char json_buf[1024];
     int len = telemetry_format_json(&stats, json_buf, sizeof(json_buf));
-    if (len < 0) {
+    if (len < 0 || (size_t)len >= sizeof(json_buf)) {
         send_tool_error(req->fd, id, "failed to format telemetry");
         return;
     }
@@ -1210,7 +1237,7 @@ static void tool_query_memory(HttpRequest *req, const char *id, const JsonDoc *d
     }
     if (!json_get_string(doc, t, addr_str, sizeof(addr_str))) {
         long long v = 0;
-        if (json_get_int(doc, t, &v)) snprintf(addr_str, sizeof(addr_str), "%llu", (unsigned long long)v);
+        if (json_get_int(doc, t, &v) && v >= 0) snprintf(addr_str, sizeof(addr_str), "%llu", (unsigned long long)v);
     }
     uint64_t addr = 0;
     if (!mcp_parse_u64(addr_str, &addr)) {
@@ -1256,7 +1283,7 @@ static void tool_peek_memory(HttpRequest *req, const char *id, const JsonDoc *do
     }
     if (!json_get_string(doc, t, addr_str, sizeof(addr_str))) {
         long long v = 0;
-        if (json_get_int(doc, t, &v)) snprintf(addr_str, sizeof(addr_str), "%llu", (unsigned long long)v);
+        if (json_get_int(doc, t, &v) && v >= 0) snprintf(addr_str, sizeof(addr_str), "%llu", (unsigned long long)v);
     }
     uint64_t addr = 0;
     if (!mcp_parse_u64(addr_str, &addr)) {
@@ -1310,7 +1337,7 @@ static void tool_peek_memory(HttpRequest *req, const char *id, const JsonDoc *do
 }
 
 static void tool_poke_memory(HttpRequest *req, const char *id, const JsonDoc *doc, int args) {
-    char addr_str[32] = {0}, base_str[32] = {0}, data_str[512] = {0};
+    char addr_str[32] = {0}, base_str[32] = {0}, data_str[520] = {0};
     int t = json_obj_get(doc, args, "address");
     if (t < 0) t = json_obj_get(doc, args, "offset");
     if (t < 0) {
@@ -1319,7 +1346,7 @@ static void tool_poke_memory(HttpRequest *req, const char *id, const JsonDoc *do
     }
     if (!json_get_string(doc, t, addr_str, sizeof(addr_str))) {
         long long v = 0;
-        if (json_get_int(doc, t, &v)) snprintf(addr_str, sizeof(addr_str), "%llu", (unsigned long long)v);
+        if (json_get_int(doc, t, &v) && v >= 0) snprintf(addr_str, sizeof(addr_str), "%llu", (unsigned long long)v);
     }
     uint64_t addr = 0;
     if (!mcp_parse_u64(addr_str, &addr)) {

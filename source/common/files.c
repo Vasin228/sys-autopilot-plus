@@ -145,12 +145,11 @@ char *files_build_listing(const char *fspath, const char *userpath,
         if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0)
             continue;
 
-        char full[1024];
-        snprintf(full, sizeof(full), "%s%s%s", fspath,
-                 fspath[strlen(fspath) - 1] == '/' ? "" : "/", ent->d_name);
-
+        char full[1025];
+        int fn = snprintf(full, sizeof(full), "%s%s%s", fspath,
+                          fspath[strlen(fspath) - 1] == '/' ? "" : "/", ent->d_name);
         struct stat st;
-        bool have_st = stat(full, &st) == 0;
+        bool have_st = fn > 0 && (size_t)fn < sizeof(full) && stat(full, &st) == 0;
         bool is_dir = have_st && S_ISDIR(st.st_mode);
 
         if (json_escape(ent->d_name, strlen(ent->d_name), escaped,
@@ -168,6 +167,8 @@ char *files_build_listing(const char *fspath, const char *userpath,
                          have_st ? (long long)st.st_size : 0LL,
                          have_st ? (long long)st.st_mtime : 0LL);
         }
+        if (n <= 0 || (size_t)n >= sizeof(entry))
+            continue;
         ok = buf_append(&json, &len, &cap, entry, (size_t)n);
         first = false;
     }
@@ -256,10 +257,26 @@ static void send_file(HttpRequest *req, const char *fspath, const struct stat *s
     long long offset = 0;
     long long length = -1;
     char val[32];
-    if (http_query_get(req, "offset", val, sizeof(val)))
-        offset = atoll(val);
-    if (http_query_get(req, "length", val, sizeof(val)))
-        length = atoll(val);
+    if (http_query_get(req, "offset", val, sizeof(val))) {
+        char *end = NULL;
+        errno = 0;
+        long long v = strtoll(val, &end, 10);
+        if (errno != 0 || end == val || *end != '\0') {
+            http_send_error(req->fd, 400, "invalid 'offset'");
+            return;
+        }
+        offset = v;
+    }
+    if (http_query_get(req, "length", val, sizeof(val))) {
+        char *end = NULL;
+        errno = 0;
+        long long v = strtoll(val, &end, 10);
+        if (errno != 0 || end == val || *end != '\0') {
+            http_send_error(req->fd, 400, "invalid 'length'");
+            return;
+        }
+        length = v;
+    }
 
     long long fsize = (long long)st->st_size;
     if (offset < 0) {

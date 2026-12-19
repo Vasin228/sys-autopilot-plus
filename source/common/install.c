@@ -221,7 +221,10 @@ static bool g_ncm_ok, g_ns_ok, g_es_ok;
 bool install_init(void) {
     if (g_ncm_ok && g_ns_ok)
         return true;
-    smInitialize();
+    if (R_FAILED(smInitialize())) {
+        LOGF("install: sm init failed\n");
+        return false;
+    }
     g_ncm_ok = R_SUCCEEDED(ncmInitialize());
     g_ns_ok  = R_SUCCEEDED(nsext_init());
     g_es_ok  = R_SUCCEEDED(esext_init());
@@ -229,7 +232,11 @@ bool install_init(void) {
     if (!g_ncm_ok) LOGF("install: ncm init failed\n");
     if (!g_ns_ok)  LOGF("install: ns init failed\n");
     if (!g_es_ok)  LOGF("install: es init failed\n");
-    return g_ncm_ok && g_ns_ok;
+    if (!g_ncm_ok || !g_ns_ok) {
+        install_exit();
+        return false;
+    }
+    return true;
 }
 
 void install_exit(void) {
@@ -460,6 +467,9 @@ static bool install_entries(InstallReadFn read_fn, void *ctx, uint64_t consumed,
     // the stream we've read. Entries MUST be sorted by abs_offset ascending.
     for (int i = 0; i < file_count && !failed; i++) {
         uint64_t file_abs = entries[i].abs_offset;
+        if (file_abs < consumed) {
+            fail(out, 400, "overlapping container entry"); failed = true; break;
+        }
         // Skip any gap before this file (forward-only).
         while (consumed < file_abs) {
             uint64_t gap = file_abs - consumed;
@@ -495,7 +505,7 @@ static bool install_entries(InstallReadFn read_fn, void *ctx, uint64_t consumed,
             }
             have_meta_cid = true;
             Result rc = write_content(&cs, &meta_cid, cnmt_nca_size, read_fn, ctx,
-                                      cnmt_nca, cnmt_nca_size, true);
+                                      cnmt_nca, cnmt_nca_size, verify);
             if (R_FAILED(rc)) { fail(out, 500, "write meta nca failed (0x%x)", rc); failed = true; break; }
             written[written_n].id = meta_cid; written[written_n].registered = true; written_n++;
         } else if (is_tik) {
