@@ -18,6 +18,12 @@
 #define HTTP_POLL_SLICE_MS 100
 
 static HttpIdleCb g_idle_cb;
+static HttpNetDiag g_net_diag;
+
+void http_get_net_diag(HttpNetDiag *out) {
+    if (out)
+        *out = g_net_diag;
+}
 
 // Whether the response helpers should advertise keep-alive. Set per request by
 // the server once it decides the connection is reusable. Defaults to close so
@@ -61,6 +67,7 @@ static bool io_wait(int fd, short events) {
         }
         waited_ms += HTTP_POLL_SLICE_MS;
     }
+    g_net_diag.io_timeouts++;
     return false;
 }
 
@@ -78,6 +85,8 @@ static ssize_t io_recv(int fd, void *buf, size_t len) {
                 return -1;
             continue;
         }
+        g_net_diag.recv_errors++;
+        g_net_diag.last_recv_errno = errno;
         return -1;
     }
 }
@@ -116,6 +125,8 @@ bool http_write_all(int fd, const void *buf, size_t len) {
                     return false;
                 continue;
             }
+            g_net_diag.send_errors++;
+            g_net_diag.last_send_errno = errno;
             return false;
         }
         if (n == 0)

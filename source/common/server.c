@@ -36,6 +36,139 @@ static ViLayerStack g_stream_stack = ViLayerStack_Screenshot;
 static ServerIdleCb g_user_idle = NULL;
 static bool g_sleep_requested = false;
 
+#define NET_EVENT_CAP 16
+
+typedef struct {
+    u64 uptime_s;
+    const char *reason;
+    uint32_t rc;
+    int err;
+    uint32_t revents;
+    uint32_t old_ip;
+    uint32_t new_ip;
+} NetEvent;
+
+static struct {
+    uint32_t listener_rebuilds;
+    const char *last_reason;
+    u64 last_rebuild_uptime_s;
+    uint32_t poll_errors;
+    uint32_t poll_transient_errors;
+    int last_poll_errno;
+    uint32_t accept_errors;
+    uint32_t accept_transient_errors;
+    int last_accept_errno;
+    uint32_t listener_revents_errors;
+    uint32_t last_listener_revents;
+    NetEvent events[NET_EVENT_CAP];
+    uint32_t event_head;
+    uint32_t event_count;
+} g_srv_diag;
+
+static void srv_record_event(const char *reason, uint32_t rc, int err,
+                             uint32_t revents, uint32_t old_ip, uint32_t new_ip,
+                             bool is_rebuild) {
+    u64 up = routes_uptime_seconds();
+    if (is_rebuild) {
+        g_srv_diag.listener_rebuilds++;
+        g_srv_diag.last_reason = reason;
+        g_srv_diag.last_rebuild_uptime_s = up;
+    }
+    NetEvent *e = &g_srv_diag.events[g_srv_diag.event_head];
+    e->uptime_s = up;
+    e->reason = reason;
+    e->rc = rc;
+    e->err = err;
+    e->revents = revents;
+    e->old_ip = old_ip;
+    e->new_ip = new_ip;
+    g_srv_diag.event_head = (g_srv_diag.event_head + 1) % NET_EVENT_CAP;
+    if (g_srv_diag.event_count < NET_EVENT_CAP)
+        g_srv_diag.event_count++;
+}
+
+static void fmt_ipv4(uint32_t s_addr, char out[16]) {
+    if (s_addr == 0) {
+        snprintf(out, 16, "0.0.0.0");
+        return;
+    }
+    const uint8_t *o = (const uint8_t *)&s_addr;
+    snprintf(out, 16, "%u.%u.%u.%u", o[0], o[1], o[2], o[3]);
+}
+
+int server_format_net_diag(char *buf, size_t bufsz) {
+    if (!buf || bufsz == 0)
+        return -1;
+    NetifDiag nd;
+    HttpNetDiag hd;
+    netif_get_diag(&nd);
+    http_get_net_diag(&hd);
+
+    char cur_ip[16], valid_ip[16], prev_ip[16];
+    fmt_ipv4(nd.cur_addr, cur_ip);
+    fmt_ipv4(nd.last_valid_addr, valid_ip);
+    fmt_ipv4(nd.last_prev_addr, prev_ip);
+
+    size_t pos = 0;
+    int n = snprintf(buf + pos, bufsz - pos,
+        "{\"uptimeSeconds\":%llu,"
+        "\"nifm\":{\"ready\":%s,\"lastRc\":\"0x%x\",\"lastFailRc\":\"0x%x\","
+        "\"invalidReads\":%u,\"zeroDrops\":%u,\"zeroStreak\":%u,"
+        "\"curIp\":\"%s\",\"lastValidIp\":\"%s\",\"lastPrevIp\":\"%s\","
+        "\"lastSameIp\":%s,\"sameIpRecoveries\":%u,\"realIpChanges\":%u},"
+        "\"http\":{\"recvErrors\":%u,\"lastRecvErrno\":%d,"
+        "\"sendErrors\":%u,\"lastSendErrno\":%d,\"ioTimeouts\":%u},"
+        "\"server\":{\"listenerRebuilds\":%u,\"lastReason\":\"%s\","
+        "\"lastRebuildUptimeS\":%llu,\"pollErrors\":%u,\"pollTransientErrors\":%u,"
+        "\"lastPollErrno\":%d,\"acceptErrors\":%u,\"acceptTransientErrors\":%u,"
+        "\"lastAcceptErrno\":%d,\"listenerReventsErrors\":%u,"
+        "\"lastListenerRevents\":\"0x%x\"},\"events\":[",
+        (unsigned long long)routes_uptime_seconds(),
+        nd.nifm_ready ? "true" : "false", nd.last_rc, nd.last_fail_rc,
+        nd.invalid_reads, nd.zero_drops, (unsigned)nd.zero_streak,
+        cur_ip, valid_ip, prev_ip,
+        nd.last_same_ip ? "true" : "false", nd.same_ip_recoveries, nd.real_ip_changes,
+        hd.recv_errors, hd.last_recv_errno,
+        hd.send_errors, hd.last_send_errno, hd.io_timeouts,
+        g_srv_diag.listener_rebuilds,
+        g_srv_diag.last_reason ? g_srv_diag.last_reason : "none",
+        (unsigned long long)g_srv_diag.last_rebuild_uptime_s,
+        g_srv_diag.poll_errors, g_srv_diag.poll_transient_errors,
+        g_srv_diag.last_poll_errno,
+        g_srv_diag.accept_errors, g_srv_diag.accept_transient_errors,
+        g_srv_diag.last_accept_errno,
+        g_srv_diag.listener_revents_errors, g_srv_diag.last_listener_revents);
+    if (n < 0 || (size_t)n >= bufsz - pos)
+        return -1;
+    pos += (size_t)n;
+
+    uint32_t start = (g_srv_diag.event_count < NET_EVENT_CAP)
+                   ? 0
+                   : g_srv_diag.event_head;
+    for (uint32_t i = 0; i < g_srv_diag.event_count; i++) {
+        const NetEvent *e = &g_srv_diag.events[(start + i) % NET_EVENT_CAP];
+        char oip[16], nip[16];
+        fmt_ipv4(e->old_ip, oip);
+        fmt_ipv4(e->new_ip, nip);
+        n = snprintf(buf + pos, bufsz - pos,
+            "%s{\"t\":%llu,\"reason\":\"%s\",\"rc\":\"0x%x\",\"errno\":%d,"
+            "\"revents\":\"0x%x\",\"oldIp\":\"%s\",\"newIp\":\"%s\"}",
+            i == 0 ? "" : ",",
+            (unsigned long long)e->uptime_s,
+            e->reason ? e->reason : "unknown",
+            e->rc, e->err, e->revents, oip, nip);
+        if (n < 0 || (size_t)n >= bufsz - pos)
+            break;
+        pos += (size_t)n;
+    }
+    if (bufsz - pos < 3)
+        return -1;
+    buf[pos++] = ']';
+    buf[pos++] = '}';
+    buf[pos] = '\0';
+    return (int)pos;
+}
+
 static bool server_io_idle(void) {
     if (g_user_idle && !g_user_idle())
         return false;
@@ -348,10 +481,16 @@ void server_run(const Config *cfg, ServerIdleCb idle) {
         if (armTicksToNs(now_tick - last_netcheck_tick) >= 2000000000ULL) {
             last_netcheck_tick = now_tick;
             if (netif_ipv4_changed()) {
-                uint32_t cur_ip = 0;
-                bool have_ip = netif_current_ipv4(&cur_ip);
-                LOGF("server: IP changed (have_ip=%d); rebuilding %s sockets\n",
-                     have_ip ? 1 : 0, have_ip ? "all" : "discovery");
+                NetifDiag nd;
+                netif_get_diag(&nd);
+                bool have_ip = (nd.cur_addr != 0);
+                const char *ev_reason = !have_ip ? "nifm_zero_drop"
+                                      : nd.last_same_ip ? "ip_same_recovery"
+                                      : (nd.last_prev_addr == 0 ? "ip_acquired" : "ip_changed");
+                srv_record_event(ev_reason, nd.last_rc, 0, 0, nd.last_prev_addr, nd.cur_addr, have_ip);
+                LOGF("server: %s (rc=0x%x, prev=0x%x, cur=0x%x, invalid=%u, drops=%u); rebuilding %s sockets\n",
+                     ev_reason, nd.last_rc, nd.last_prev_addr, nd.cur_addr,
+                     nd.invalid_reads, nd.zero_drops, have_ip ? "all" : "discovery");
                 if (mdns_fd >= 0) {
                     mdns_close(mdns_fd);
                     mdns_fd = -1;
@@ -487,12 +626,17 @@ void server_run(const Config *cfg, ServerIdleCb idle) {
         }
 
         if (pr < 0) {
-            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
+            int pe_err = errno;
+            g_srv_diag.last_poll_errno = pe_err;
+            if (pe_err == EINTR || pe_err == EAGAIN || pe_err == EWOULDBLOCK) {
+                g_srv_diag.poll_transient_errors++;
                 svcSleepThread(5000000LL); // 5ms transient hiccup backoff
                 continue;
             }
             // bsd service hiccup; rebuild sockets.
-            LOGF("server: poll failed (errno=%d), rebuilding listener\n", errno);
+            g_srv_diag.poll_errors++;
+            srv_record_event("poll_error", 0, pe_err, 0, 0, 0, true);
+            LOGF("server: poll failed (errno=%d), rebuilding listener\n", pe_err);
             server_stop_stream();
             close(listen_fd);
             listen_fd = -1;
@@ -536,6 +680,9 @@ void server_run(const Config *cfg, ServerIdleCb idle) {
 
         // Check listener socket health.
         if (pfds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+            g_srv_diag.listener_revents_errors++;
+            g_srv_diag.last_listener_revents = (uint32_t)pfds[0].revents;
+            srv_record_event("listener_revents", 0, 0, (uint32_t)pfds[0].revents, 0, 0, true);
             LOGF("server: listener error revents=0x%x, rebuilding listener\n",
                  pfds[0].revents);
             server_stop_stream();
@@ -553,16 +700,21 @@ void server_run(const Config *cfg, ServerIdleCb idle) {
 
         int client = accept(listen_fd, NULL, NULL);
         if (client < 0) {
+            int ac_err = errno;
+            g_srv_diag.last_accept_errno = ac_err;
             // Transient or peer-aborted accept errors must not tear down the
             // listener socket during heavy game/loading spikes.
-            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK ||
-                errno == ECONNABORTED || errno == EPROTO ||
-                errno == ENOBUFS || errno == ENOMEM ||
-                errno == EMFILE || errno == ENFILE) {
+            if (ac_err == EINTR || ac_err == EAGAIN || ac_err == EWOULDBLOCK ||
+                ac_err == ECONNABORTED || ac_err == EPROTO ||
+                ac_err == ENOBUFS || ac_err == ENOMEM ||
+                ac_err == EMFILE || ac_err == ENFILE) {
+                g_srv_diag.accept_transient_errors++;
                 svcSleepThread(5000000LL); // 5ms yield
                 continue;
             }
-            LOGF("server: accept failed (errno=%d), rebuilding listener\n", errno);
+            g_srv_diag.accept_errors++;
+            srv_record_event("accept_error", 0, ac_err, 0, 0, 0, true);
+            LOGF("server: accept failed (errno=%d), rebuilding listener\n", ac_err);
             svcSleepThread(50000000LL); // 50ms yield
             close(listen_fd);
             listen_fd = -1;

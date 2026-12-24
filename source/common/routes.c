@@ -1226,6 +1226,16 @@ static void handle_memory_search(HttpRequest *req) {
 
 // --- /diagnostics/* -----------------------------------------------------------
 
+static void handle_diagnostics_net(HttpRequest *req) {
+    static char buf[4096];
+    int len = server_format_net_diag(buf, sizeof(buf));
+    if (len < 0) {
+        http_send_error(req->fd, 500, "failed to format net diagnostics");
+        return;
+    }
+    http_send_response(req->fd, 200, "application/json", buf, (size_t)len);
+}
+
 static void handle_diagnostics_crash(HttpRequest *req) {
     char tid_str[32] = {0}, clear_str[16] = {0};
     http_query_get(req, "title_id", tid_str, sizeof(tid_str));
@@ -1328,6 +1338,7 @@ static const Route kRoutes[] = {
     { "POST",   "/memory/pointer",    handle_memory_pointer },
     { "POST",   "/memory/search",     handle_memory_search },
     { "GET",    "/diagnostics/crash", handle_diagnostics_crash },
+    { "GET",    "/diagnostics/net",   handle_diagnostics_net },
     { "GET",    "/network/dns",       handle_dns_get },
     { "POST",   "/network/dns",       handle_dns_set },
     { "POST",   "/install",           handle_install },

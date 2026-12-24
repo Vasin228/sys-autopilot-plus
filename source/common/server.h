@@ -19,3 +19,6 @@ void server_start_stream(int fd, int fps, ViLayerStack stack);
 // Stops active streaming and closes the stream socket.
 void server_stop_stream(void);
 
+// Formats an in-memory JSON snapshot of network/NIFM/socket diagnostics.
+int server_format_net_diag(char *buf, size_t bufsz);
+

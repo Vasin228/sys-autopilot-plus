@@ -39,6 +39,23 @@ bool netif_ipv4_changed(void);
 // the pre-sleep address. No-op on host builds.
 void netif_reset_baseline(void);
 
+typedef struct {
+    bool nifm_ready;
+    uint32_t last_rc;
+    uint32_t last_fail_rc;
+    uint32_t invalid_reads;
+    uint32_t zero_drops;
+    uint8_t zero_streak;
+    uint32_t cur_addr;
+    uint32_t last_valid_addr;
+    uint32_t last_prev_addr;
+    bool last_same_ip;
+    uint32_t same_ip_recoveries;
+    uint32_t real_ip_changes;
+} NetifDiag;
+
+void netif_get_diag(NetifDiag *out);
+
 // Writes the current IPv4 into *out_s_addr in the same byte layout as
 // struct in_addr.s_addr (network byte order). Returns true when a usable
 // (non-zero, non-loopback) address is available. This performs a nifm IPC, so

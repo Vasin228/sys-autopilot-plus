@@ -2,6 +2,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <sys/types.h>
 
 #define HTTP_MAX_HEADER 8192
@@ -79,3 +80,14 @@ void http_send_redirect(int fd, const char *location);
 
 // Writes all of buf to fd, handling short writes. Returns false on error.
 bool http_write_all(int fd, const void *buf, size_t len);
+
+// In-memory I/O error counters for network diagnostics (no SD writes).
+typedef struct {
+    uint32_t recv_errors;
+    int last_recv_errno;
+    uint32_t send_errors;
+    int last_send_errno;
+    uint32_t io_timeouts;
+} HttpNetDiag;
+
+void http_get_net_diag(HttpNetDiag *out);
