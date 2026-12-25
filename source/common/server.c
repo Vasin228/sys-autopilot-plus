@@ -737,25 +737,13 @@ void server_run(const Config *cfg, ServerIdleCb idle) {
 
         g_srv_diag.accepted_total++;
         handle_connection(client, cfg);
-        // Graceful half-close: send FIN via shutdown(SHUT_WR), briefly wait for
-        // and drain any trailing bytes / peer FIN so Horizon bsd:s emits a clean
-        // FIN rather than TCP RST (WinError 10054) on back-to-back requests.
+        // Half-close write side and close immediately. Do NOT poll/recv after
+        // shutdown(SHUT_WR) on Horizon bsd:s — that loop caused severe TCP RST
+        // regressions on subsequent connections in v1.7.6.
         if (client != g_stream_fd) {
             if (shutdown(client, SHUT_WR) < 0) {
                 g_srv_diag.shutdown_errors++;
                 g_srv_diag.last_shutdown_errno = errno;
-            }
-            char sink[256];
-            int drained = 0;
-            struct pollfd cp = { .fd = client, .events = POLLIN };
-            for (int tries = 0; tries < 3 && drained < 2048; tries++) {
-                int r = poll(&cp, 1, 10);
-                if (r <= 0)
-                    break;
-                ssize_t n = recv(client, sink, sizeof(sink), 0);
-                if (n <= 0)
-                    break;
-                drained += (int)n;
             }
             close(client);
         }

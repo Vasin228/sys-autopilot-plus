@@ -1,5 +1,14 @@
 # sys-autopilot
 
+## 1.7.7
+
+### Patch Changes
+
+- **Fixed severe `v1.7.6` TCP RST regression on Horizon `bsd:s` (`server.c`)**:
+  - Removed the post-`shutdown(SHUT_WR)` `poll(&cp, 1, 10)` + `recv()` drain loop introduced in `v1.7.6`, which caused widespread `WinError 10054` / `ECONNRESET` resets on subsequent connections (proven via hardware A/B testing on Switch FW `23.6.0`: `v1.7.6` `1/36` OK vs `v1.7.5` `238/238` OK vs `v1.7.6` without that loop `178/178` OK).
+  - Kept the verified `ip_same_recovery` fix (do not rebuild `listen_fd` when `nifm` recovers the same IP) and the RAM-only `GET /diagnostics/net` endpoint with `accepted`, `readReqFail`, `reqCompleted`, and `shutdownErrors` counters.
+  - Huge thanks to [@vault-boy-13](https://github.com/vault-boy-13) for catching the `v1.7.6` regression immediately and providing exact `curl` / `python` / `/diagnostics/net` captures!
+
 ## 1.7.6
 
 ### Patch Changes
