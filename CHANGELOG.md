@@ -1,5 +1,15 @@
 # sys-autopilot
 
+## 1.7.6
+
+### Patch Changes
+
+- **Keep `listen_fd` Alive on `ip_same_recovery`, Graceful Half-Close & Extended `/diagnostics/net`**:
+  - **Do not rebuild `listen_fd` or active stream when `nifm` recovers the same IP (`server.c`)**: Only rebuild discovery/mDNS sockets on `ip_same_recovery`; tear down `listen_fd` only on a genuinely different IP or initial acquisition.
+  - **Graceful TCP close (`server.c`)**: After `shutdown(SHUT_WR)`, briefly drain trailing bytes / wait for peer FIN (bounded to 3 × 10ms / 2 KB) before `close()` so Horizon `bsd:s` completes with FIN instead of TCP RST on back-to-back sequential HTTP requests.
+  - **Extended RAM-only `GET /diagnostics/net` (`netif.c`, `http.c`, `server.c`, `routes.c`)**: Retained the zero-SD-I/O diagnostics endpoint and added `accepted`, `readReqFail`, `reqCompleted`, `shutdownErrors`, and `lastShutdownErrno` counters.
+  - Special thanks to [@vault-boy-13](https://github.com/vault-boy-13) for the thorough diagnostic capture and report that ruled out `nifm` rebuilds as the direct cause of the sequential `WinError 10054` resets!
+
 ## 1.7.5
 
 ### Patch Changes

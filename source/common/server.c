@@ -58,6 +58,11 @@ static struct {
     uint32_t accept_errors;
     uint32_t accept_transient_errors;
     int last_accept_errno;
+    uint32_t accepted_total;
+    uint32_t read_req_fail;
+    uint32_t req_completed;
+    uint32_t shutdown_errors;
+    int last_shutdown_errno;
     uint32_t listener_revents_errors;
     uint32_t last_listener_revents;
     NetEvent events[NET_EVENT_CAP];
@@ -121,7 +126,9 @@ int server_format_net_diag(char *buf, size_t bufsz) {
         "\"server\":{\"listenerRebuilds\":%u,\"lastReason\":\"%s\","
         "\"lastRebuildUptimeS\":%llu,\"pollErrors\":%u,\"pollTransientErrors\":%u,"
         "\"lastPollErrno\":%d,\"acceptErrors\":%u,\"acceptTransientErrors\":%u,"
-        "\"lastAcceptErrno\":%d,\"listenerReventsErrors\":%u,"
+        "\"lastAcceptErrno\":%d,\"accepted\":%u,\"readReqFail\":%u,"
+        "\"reqCompleted\":%u,\"shutdownErrors\":%u,\"lastShutdownErrno\":%d,"
+        "\"listenerReventsErrors\":%u,"
         "\"lastListenerRevents\":\"0x%x\"},\"events\":[",
         (unsigned long long)routes_uptime_seconds(),
         nd.nifm_ready ? "true" : "false", nd.last_rc, nd.last_fail_rc,
@@ -137,6 +144,9 @@ int server_format_net_diag(char *buf, size_t bufsz) {
         g_srv_diag.last_poll_errno,
         g_srv_diag.accept_errors, g_srv_diag.accept_transient_errors,
         g_srv_diag.last_accept_errno,
+        g_srv_diag.accepted_total, g_srv_diag.read_req_fail,
+        g_srv_diag.req_completed, g_srv_diag.shutdown_errors,
+        g_srv_diag.last_shutdown_errno,
         g_srv_diag.listener_revents_errors, g_srv_diag.last_listener_revents);
     if (n < 0 || (size_t)n >= bufsz - pos)
         return -1;
@@ -316,8 +326,10 @@ typedef enum { CONN_CLOSE, CONN_KEEP } ConnDisp;
 // (keep-alive, body drained) or CONN_CLOSE to close.
 static ConnDisp handle_one(int fd, const Config *cfg) {
     static HttpRequest req; // single-threaded server; keep off the stack
-    if (!http_read_request(fd, &req))
+    if (!http_read_request(fd, &req)) {
+        g_srv_diag.read_req_fail++;
         return CONN_CLOSE;
+    }
 
     // Single-threaded server closes each connection right after handling it
     // (or after immediate pipelined bytes). Always advertise Connection: close
@@ -355,6 +367,7 @@ static ConnDisp handle_one(int fd, const Config *cfg) {
     // socket was handed off to the MJPEG streamer (req.fd < 0).
     if (req.fd >= 0)
         drain_body(&req);
+    g_srv_diag.req_completed++;
     return CONN_CLOSE;
 }
 
@@ -484,13 +497,16 @@ void server_run(const Config *cfg, ServerIdleCb idle) {
                 NetifDiag nd;
                 netif_get_diag(&nd);
                 bool have_ip = (nd.cur_addr != 0);
+                // Do not tear down the INADDR_ANY listener or active stream when
+                // nifm simply recovered the exact same IP after transient failures.
+                bool rebuild_listener = have_ip && !nd.last_same_ip;
                 const char *ev_reason = !have_ip ? "nifm_zero_drop"
                                       : nd.last_same_ip ? "ip_same_recovery"
                                       : (nd.last_prev_addr == 0 ? "ip_acquired" : "ip_changed");
-                srv_record_event(ev_reason, nd.last_rc, 0, 0, nd.last_prev_addr, nd.cur_addr, have_ip);
+                srv_record_event(ev_reason, nd.last_rc, 0, 0, nd.last_prev_addr, nd.cur_addr, rebuild_listener);
                 LOGF("server: %s (rc=0x%x, prev=0x%x, cur=0x%x, invalid=%u, drops=%u); rebuilding %s sockets\n",
                      ev_reason, nd.last_rc, nd.last_prev_addr, nd.cur_addr,
-                     nd.invalid_reads, nd.zero_drops, have_ip ? "all" : "discovery");
+                     nd.invalid_reads, nd.zero_drops, rebuild_listener ? "all" : "discovery");
                 if (mdns_fd >= 0) {
                     mdns_close(mdns_fd);
                     mdns_fd = -1;
@@ -501,9 +517,7 @@ void server_run(const Config *cfg, ServerIdleCb idle) {
                 }
                 mdns_ready = false; // re-query the IP on the next iteration
                 last_mdns_retry_tick = 0;
-                if (have_ip) {
-                    // Only tear down the INADDR_ANY listener and active stream
-                    // when a new usable IP actually arrived (e.g. wake/DHCP renew).
+                if (rebuild_listener) {
                     server_stop_stream();
                     if (listen_fd >= 0) {
                         close(listen_fd);
@@ -721,11 +735,28 @@ void server_run(const Config *cfg, ServerIdleCb idle) {
             continue;
         }
 
+        g_srv_diag.accepted_total++;
         handle_connection(client, cfg);
-        // Half-close the write side first so the peer reliably sees a FIN
-        // (not an RST from leftover unread bytes), then close.
+        // Graceful half-close: send FIN via shutdown(SHUT_WR), briefly wait for
+        // and drain any trailing bytes / peer FIN so Horizon bsd:s emits a clean
+        // FIN rather than TCP RST (WinError 10054) on back-to-back requests.
         if (client != g_stream_fd) {
-            shutdown(client, SHUT_WR);
+            if (shutdown(client, SHUT_WR) < 0) {
+                g_srv_diag.shutdown_errors++;
+                g_srv_diag.last_shutdown_errno = errno;
+            }
+            char sink[256];
+            int drained = 0;
+            struct pollfd cp = { .fd = client, .events = POLLIN };
+            for (int tries = 0; tries < 3 && drained < 2048; tries++) {
+                int r = poll(&cp, 1, 10);
+                if (r <= 0)
+                    break;
+                ssize_t n = recv(client, sink, sizeof(sink), 0);
+                if (n <= 0)
+                    break;
+                drained += (int)n;
+            }
             close(client);
         }
 
